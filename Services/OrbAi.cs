@@ -187,7 +187,7 @@ internal sealed class VoiceClip
     readonly Action _started;
     readonly Action<byte[]> _done;
     readonly object _sync = new();
-    WaveInEvent? _in;
+    MicSession? _in;
     bool _stopped, _told;
     /// <summary>O microfone não abriu: esta fala não vai chegar.</summary>
     public volatile bool Failed;
@@ -203,13 +203,13 @@ internal sealed class VoiceClip
             {
                 var mic = new WaveInEvent { DeviceNumber = -1, WaveFormat = new WaveFormat(Rate, 16, 1), BufferMilliseconds = 50 };
                 mic.DataAvailable += OnData;
-                mic.RecordingStopped += (_, _) => mic.Dispose();
+                var session = new MicSession(mic);
                 lock (_sync)
                 {
-                    if (_stopped) { mic.Dispose(); return; }
-                    _in = mic;
-                    mic.StartRecording();
+                    if (_stopped) { session.Stop(); return; }
+                    _in = session;
                 }
+                session.Start();
             }
             catch (Exception e) { Failed = true; Log.Write("orb: gravação do pedido: " + e.Message); }
         });
@@ -246,7 +246,7 @@ internal sealed class VoiceClip
 
     public void Stop()
     {
-        WaveInEvent? mic;
+        MicSession? mic;
         lock (_sync)
         {
             if (_stopped) return;
@@ -255,6 +255,6 @@ internal sealed class VoiceClip
             _in = null;
             _pcm.SetLength(0);
         }
-        try { mic?.StopRecording(); } catch (Exception e) { Log.Write("orb: gravação do pedido: " + e.Message); }
+        mic?.Stop();
     }
 }

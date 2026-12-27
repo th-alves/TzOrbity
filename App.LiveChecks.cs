@@ -1076,6 +1076,35 @@ public partial class App
             void Over() { var p = win.PointToScreen(new Point(win.ActualWidth / 2, 60)); System.Windows.Forms.Cursor.Position = new((int)p.X, (int)p.Y); }
 
             other.Activate();
+            if (Environment.GetCommandLineArgs().Contains("--escape-return"))
+            {
+                // A ilha perde o teclado depois de usar a nota. O próximo clique não deve precisar de um editor.
+                for (int pass = 0; pass < 3; pass++)
+                {
+                    win.QuickCapture(); win.TestPointer = new Point(win.ActualWidth / 2, 60); await Task.Delay(650);
+                    Say(win.IsActive && !win.EscapeHeld, $"nota {pass}: Esc local (ativa={win.IsActive}, atalho={win.EscapeHeld})");
+                    if (win.IsActive)
+                        win.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(win)!, 0,
+                            Key.Escape) { RoutedEvent = UIElement.KeyDownEvent });
+                    await Task.Delay(350);
+                    Say(win.CurrentPageId == "home", "Esc sai da nota");
+                    win.TestPointer = new Point(-100, -100);
+                    other.Activate();
+                    await Task.Delay(700);
+                    Say(!win.EscapeHeld, "fora da ilha, Esc solto");
+                    win.OpenPage("home"); win.TestPointer = new Point(win.ActualWidth / 2, 60); await Task.Delay(500);
+                    win.ShowPage("media");
+                    await Task.Delay(80);
+                    Say(other.IsActive && win.EscapeHeld, "Mídia recebe Esc sem ativar a ilha");
+                    if (other.IsActive && win.EscapeHeld) win.EscapeHotkey();
+                    await Task.Delay(350);
+                    Say(other.IsActive && got == 0 && win.CurrentPageId == "home" && !win.CycleCollapsed,
+                        "Esc voltou ao Início sem chegar ao outro aplicativo");
+                }
+                win.Close(); other.Close();
+                code = ok ? 0 : 1;
+                return;
+            }
             // Sem o Espelho: abrir a página ligaria a câmera.
             foreach (string id in Modules.Order().Where(id => id is not ("home" or "mirror") && s.IsOn(id)).ToList())
             {

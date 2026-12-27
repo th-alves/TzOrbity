@@ -14,7 +14,6 @@ public sealed class InboxPage : PageBase
     readonly List<FrameworkElement> _cards = new();
     readonly List<(TextBlock Text, DateTime Time)> _groupTimes = new();
     readonly DispatcherTimer _minute = new();
-    bool _bulk;
 
     sealed record Row(InboxItem Item, Grid View, TextBlock When, Border Dot, Button Star);
 
@@ -66,7 +65,7 @@ public sealed class InboxPage : PageBase
 
     void OnChange(object? s, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
     {
-        if (!_bulk) Rebuild(true);
+        Rebuild(true);
     }
 
     static string Ago(DateTime time)
@@ -166,13 +165,8 @@ public sealed class InboxPage : PageBase
 
     void RemoveGroup(IReadOnlyList<InboxItem> items)
     {
-        _bulk = true;
-        try
-        {
-            foreach (var item in items) Hub.Inbox.Remove(item);      // só os que estavam à vista: um aviso novo fica
-        }
-        finally { _bulk = false; }
-        Rebuild(false);
+        var visible = items.ToHashSet();      // só os que estavam à vista: um aviso novo fica
+        Hub.RemoveInboxItems(visible.Contains);
     }
 
     /// <summary>O ícone do aplicativo que avisou; o de uma marca conhecida continua o da ilha.</summary>
@@ -251,7 +245,7 @@ public sealed class InboxPage : PageBase
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 3, 0, 0), Opacity = 0 };
         var star = K.IconBtn("\uE734", "Marcar como importante", () => { it.Important = !it.Important; Rebuild(false); }, 12, 26, 24, K.Dim);
         actions.Children.Add(star);
-        actions.Children.Add(K.IconBtn("\uE711", "Dispensar", () => Dismiss(view, () => Hub.Inbox.Remove(it)), 10, 26, 24, K.Dim));
+        actions.Children.Add(K.IconBtn("\uE711", "Dispensar", () => Dismiss(view, () => Hub.RemoveInboxItem(it)), 10, 26, 24, K.Dim));
         view.Children.Add(actions.At(col: 1));
         RevealOnHover(view, actions, when);
 

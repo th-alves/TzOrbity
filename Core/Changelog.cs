@@ -25,6 +25,25 @@ public static class Changelog
 {
     public static readonly Release[] All =
     {
+        new("4.16.0", new(2026, 12, 26), "Avisos com hora para sair", new[]
+        {
+            "Escolha por quanto tempo cada aviso fica na ilha, de 5 minutos a 1 dia.",
+            "Ao responder ao WhatsApp pela ilha, o aviso da mensagem sai assim que o envio é confirmado."
+        }, new[]
+        {
+            "Com o mouse sobre a ilha, Esc volta ao Início mesmo com outro app em foco.",
+            "Tocar na capa no Início abre Mídia sem recolher a ilha.",
+            "O Orb libera o microfone mesmo quando a escuta é cancelada antes de começar."
+        })
+        {
+            Lead = "Defina quando os avisos somem da ilha e libere espaço para os próximos.",
+            Highlights = new Highlight[]
+            {
+                new("bell", "accent", "Limpeza automática", "Escolha quanto tempo cada aviso fica na ilha.", "notificacoes/Limpeza automática", "Escolher o prazo"),
+                new("send", "sky", "Respondeu, o aviso sai", "Depois que o envio é confirmado, só o aviso respondido sai da lista.", "notificacoes/Responder pela ilha", "Ver a opção"),
+                new("home", "violet", "Esc volta ao Início", "Com o mouse sobre a ilha, aperte Esc para voltar ao Início.", "ilha:inicio", "Abrir a ilha")
+            }
+        },
         new("4.15.1", new(2026, 12, 26), "Player novo, sem susto", new[]
         {
             "Um player recém-aberto aparece na ilha assim que tiver uma música."

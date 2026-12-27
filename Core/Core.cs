@@ -230,6 +230,13 @@ public class AppSettings
     public bool BannerEnabled { get; set; } = true;
     public double BannerSeconds { get; set; } = 4;
     public bool ListenWindowsNotifications { get; set; } = true;
+    internal static readonly int[] InboxClearIntervals = [0, 5, 15, 30, 60, 180, 360, 720, 1440];
+    /// <summary>Tempo de cada aviso na ilha. Zero mantém os avisos até a limpeza manual.</summary>
+    public int InboxAutoClearMinutes
+    {
+        get;
+        set => field = InboxClearIntervals.Contains(value) ? value : 0;
+    }
     /// <summary>Uma mensagem do WhatsApp chega perguntando se você quer responder ali mesmo.</summary>
     public bool ReplyWhatsApp { get; set; } = true;
     /// <summary>O Orb espia enquanto você escreve a resposta. Só na tela.</summary>
@@ -1080,7 +1087,24 @@ public class InboxItem
 /// <summary>Barramento central: qualquer módulo publica notificações e eventos de agentes aqui.</summary>
 public static class Hub
 {
-    public static ObservableCollection<InboxItem> Inbox { get; } = new();
+    // Uma única atualização da página e do contador, mesmo quando expiram muitos avisos juntos.
+    sealed class InboxCollection : ObservableCollection<InboxItem>
+    {
+        public void RemoveMatching(Predicate<InboxItem> match)
+        {
+            CheckReentrancy();
+            int before = Count;
+            for (int i = Count - 1; i >= 0; i--)
+                if (match(Items[i])) Items.RemoveAt(i);
+            if (Count == before) return;
+            OnPropertyChanged(new(nameof(Count)));
+            OnPropertyChanged(new("Item[]"));
+            OnCollectionChanged(new(System.Collections.Specialized.NotifyCollectionChangedAction.Reset));
+        }
+    }
+
+    static readonly InboxCollection _inbox = new();
+    public static ObservableCollection<InboxItem> Inbox => _inbox;
     public static event Action<InboxItem>? Banner;
     public static event Action<AgentEvent>? AgentEventRaised;
 
@@ -1128,6 +1152,20 @@ public static class Hub
     public static int HeldCount => _held.Count;
     public static event Action? HeldChanged;
 
+    internal static void RemoveInboxItem(InboxItem item)
+    {
+        bool held = _held.Remove(item);
+        Inbox.Remove(item);
+        if (held) HeldChanged?.Invoke();
+    }
+
+    internal static void RemoveInboxItems(Predicate<InboxItem> match)
+    {
+        int held = _held.RemoveAll(match);
+        _inbox.RemoveMatching(match);
+        if (held > 0) HeldChanged?.Invoke();
+    }
+
     public static void ClearInbox()
     {
         _held.Clear();
@@ -1146,7 +1184,7 @@ public static class Hub
             {
                 var it = new InboxItem { Source = source, Title = title, Text = text, Important = important, Reply = reply, Photo = photo, Icon = icon, Action = action };
                 Inbox.Insert(0, it);
-                while (Inbox.Count > 200) Inbox.RemoveAt(Inbox.Count - 1);
+                while (Inbox.Count > 200) RemoveInboxItem(Inbox[^1]);
                 if (!banner || !Settings.Current.BannerEnabled) return;
                 if (!bypassDnd && source != "Bateria" && HoldActive)   // bateria crítica nunca fica retida
                  { _held.Add(it); _dndWas = true; HeldChanged?.Invoke(); return; }

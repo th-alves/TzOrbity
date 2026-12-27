@@ -14,11 +14,13 @@ internal sealed class CallEar
 
     readonly object _sync = new();
     readonly CallSpotter _spot = new();
-    WaveInEvent? _in;
+    MicSession? _in;
     CallFrames? _frames;
     CallLesson? _lesson;
     CallProfile? _profile;
-    bool _loaded, _run;
+    bool _loaded;
+    volatile bool _run;
+    int _generation;
     long _heardAt, _openedAt;
     double _loud;
 
@@ -93,35 +95,36 @@ internal sealed class CallEar
     void Open()
     {
         _openedAt = Environment.TickCount64;
+        int generation = Interlocked.Increment(ref _generation);
         // Abrir o microfone pode demorar: fora da interface.
         _ = Task.Run(() =>
         {
-            WaveInEvent? mic = null;
+            MicSession? session = null;
             try
             {
-                mic = new WaveInEvent { DeviceNumber = -1, WaveFormat = new WaveFormat(CallPrint.Rate, 16, 1), BufferMilliseconds = 40 };
+                var mic = new WaveInEvent { DeviceNumber = -1, WaveFormat = new WaveFormat(CallPrint.Rate, 16, 1), BufferMilliseconds = 40 };
+                session = new MicSession(mic);
                 var frames = new CallFrames(OnFrame);
                 mic.DataAvailable += (_, e) =>
                 {
-                    Interlocked.Exchange(ref _heardAt, Environment.TickCount64);
-                    lock (_sync) if (ReferenceEquals(_in, mic)) _frames!.Push(e.Buffer.AsSpan(0, e.BytesRecorded));
+                    lock (_sync)
+                    {
+                        if (!ReferenceEquals(_in, session)) return;
+                        Interlocked.Exchange(ref _heardAt, Environment.TickCount64);
+                        _frames!.Push(e.Buffer.AsSpan(0, e.BytesRecorded));
+                    }
                 };
-                mic.RecordingStopped += (_, _) => mic.Dispose();
                 lock (_sync)
                 {
-                    if (!_run || _in != null) { mic.Dispose(); return; }
-                    (_in, _frames) = (mic, frames);
+                    if (!_run || generation != _generation || _in != null) { session.Stop(); return; }
+                    (_in, _frames) = (session, frames);
                 }
-                mic.StartRecording();
-                // Fecharam enquanto o microfone abria: sem isto ele ficaria gravando para ninguém.
-                bool ours;
-                lock (_sync) ours = ReferenceEquals(_in, mic);
-                if (!ours) mic.StopRecording();
+                session.Start();
             }
             catch (Exception e)
             {
-                lock (_sync) if (ReferenceEquals(_in, mic)) _in = null;
-                mic?.Dispose();
+                lock (_sync) if (ReferenceEquals(_in, session)) { _in = null; _frames = null; }
+                session?.Stop();
                 // O vigia tenta de novo a cada poucos segundos: sem o registro repetido.
                 if (e.Message != _why) Log.Write("orb: microfone do chamado: " + (_why = e.Message));
             }
@@ -131,10 +134,11 @@ internal sealed class CallEar
 
     void Close()
     {
-        WaveInEvent? mic;
+        Interlocked.Increment(ref _generation);
+        MicSession? mic;
         lock (_sync) { mic = _in; _in = null; _frames = null; _spot.Clear(); }
         _loud = 0;
-        if (mic != null) _ = Task.Run(() => { try { mic.StopRecording(); } catch (Exception e) { Log.Write("orb: microfone do chamado: " + e.Message); } });
+        if (mic != null) _ = Task.Run(mic.Stop);
     }
 
     // Já com a trava: vem de dentro de Push.

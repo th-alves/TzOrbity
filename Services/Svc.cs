@@ -94,6 +94,7 @@ public static class Svc
         // Lambda, não método: o construtor preguiçoso do serviço (Svc.Foo) também precisa rodar dentro do Isolate.
         Isolate.Run("bateria", () => Battery.Start());
         Isolate.Run("áudio", () => Audio.Start());
+        Isolate.Run("limpeza de notificações", InboxCleanup.Start);
         if (!Settings.Ephemeral)
         {
             Isolate.Run("arquivos", () => Files.Start());
@@ -207,7 +208,7 @@ public static class Svc
         Volatile.Write(ref _secondaryState, 2);
         // Só para quem foi de fato construído: acessar Svc.Foo aqui criaria o serviço (com I/O e áudio)
         // apenas para chamar Stop() na saída.
-        foreach (var stop in new Action[] { Health.Stop, () => StopIfCreated(_winNotifs, () => WinNotifs.Stop()),
+        foreach (var stop in new Action[] { Health.Stop, InboxCleanup.Stop, () => StopIfCreated(_winNotifs, () => WinNotifs.Stop()),
                      () => StopIfCreated(_tasks, () => Tasks.Stop()), () => StopIfCreated(_files, () => Files.Stop()),
                      () => StopIfCreated(_agents, () => Agents.Stop()), () => StopIfCreated(_spectrum, () => Spectrum.Stop()),
                      () => StopIfCreated(_ambience, () => Ambience.Shutdown()), () => StopIfCreated(_weather, () => Weather.Stop()),

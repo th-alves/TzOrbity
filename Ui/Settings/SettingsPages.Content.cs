@@ -286,6 +286,27 @@ sealed partial class SettingsPage
             SettingsUi.MakeButton("Mostrar", () => { _win.Flush(); Hub.Preview(Demo.Notice(sample++)); }), "testar notificação banner");
         _syncs.Add(() => see.SetActive(S.BannerEnabled));
 
+        var clearChoices = AppSettings.InboxClearIntervals;
+        string[] clearLabels = clearChoices.Select(x => x switch
+        {
+            0 => "Desativada",
+            60 => "1 hora",
+            1440 => "1 dia",
+            >= 60 => $"{x / 60} horas",
+            _ => $"{x} minutos"
+        }).ToArray();
+        var autoClear = new Dropdown("Limpeza automática") { Width = 200, VerticalAlignment = VerticalAlignment.Center };
+        void SyncClear() => autoClear.SetItems(clearLabels, Array.IndexOf(clearChoices, S.InboxAutoClearMinutes), true);
+        SyncClear();
+        autoClear.Picked += i =>
+        {
+            S.InboxAutoClearMinutes = clearChoices[i];
+            Changed(SettingsChange.Service);
+        };
+        Row(alerts, "Limpeza automática", "Cada aviso sai da ilha após o prazo escolhido, contado desde a chegada. Os avisos do Windows ficam como estão.",
+            autoClear, "notificações inbox limpar apagar expirar antigos tempo minutos horas dia");
+        _syncs.Add(SyncClear);
+
         var windows = Section("Windows");
         var listen = Switch(windows, "Receber avisos do Windows", "", () => S.ListenWindowsNotifications, v => S.ListenWindowsNotifications = v,
             SettingsChange.Service, "central de notificações");
@@ -298,7 +319,7 @@ sealed partial class SettingsPage
             SettingsUi.MakeButton("Abrir no Windows", () => { if (!Settings.Ephemeral) Process.Start(new ProcessStartInfo("ms-settings:notifications") { UseShellExecute = true })?.Dispose(); }), "permissão central");
 
         var chat = Section("WhatsApp");
-        Switch(chat, "Responder pela ilha", "Quando chega uma mensagem, a ilha pergunta se você quer responder ali mesmo.",
+        Switch(chat, "Responder pela ilha", "A ilha oferece uma resposta rápida. Após o envio, só o aviso respondido sai da lista.",
             () => S.ReplyWhatsApp, v => S.ReplyWhatsApp = v, SettingsChange.Service, "whatsapp mensagem resposta", () => S.ListenWindowsNotifications && S.BannerEnabled);
         Switch(chat, "Orb curioso", "Ele espia a sua resposta e reage. É só na tela: o texto não é guardado nem enviado por ele.",
             () => S.OrbSnoops, v => S.OrbSnoops = v, SettingsChange.Behavior, "orb bisbilhotar espiar animação resposta", () => S.ReplyWhatsApp && S.EyesEnabled);

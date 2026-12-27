@@ -112,6 +112,8 @@ public sealed partial class IslandWindow
             else (found, title, text) = await WhatsApp.SendAsync(it.Reply, said, exact, CancellationToken.None, known: true);
         }
         catch (Exception e) { Log.Write(e); (found, title, text) = (new(WhatsAppPick.Unseen, Array.Empty<string>()), "Não consegui enviar", "Nada foi enviado."); }
+        // O aviso que abriu a resposta fica em it, mesmo que outra mensagem já apareça no cartão.
+        if (found.Pick == WhatsAppPick.Sent && !it.Sample) Hub.RemoveInboxItem(it);
         if (_closed) return;
         if (found.Pick is WhatsAppPick.Sent or WhatsAppPick.Opened) _drafts.Remove(it.Reply);
         if (!Replying || !ReferenceEquals(_bannerItem, it))

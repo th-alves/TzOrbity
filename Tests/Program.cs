@@ -35,6 +35,17 @@ static partial class Program
     [STAThread]                 // o RenderTargetBitmap do teste de silhueta precisa de STA
     static int Main(string[] args)
     {
+        // Até uma falha de preparação ou limpeza deve sair no console e sinalizar erro ao CI.
+        try { return Run(args); }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine($"FAIL TzOrbity.Tests: {e}");
+            return 1;
+        }
+    }
+
+    static int Run(string[] args)
+    {
         WhatsApp.Installed = () => false;      // igual em qualquer PC: quem precisa do WhatsApp o declara
         string previousDir = Settings.DataDir;
         bool previousEphemeral = Settings.Ephemeral;
@@ -63,6 +74,12 @@ static partial class Program
                 WhatsAppSendTests();
                 return Report();
             }
+            if (args is ["--settings"])
+            {
+                SettingsSearchTests();
+                SettingsWindowTests();
+                return Report();
+            }
             if (args is ["--glass"])
             {
                 GlassBlurTests();
@@ -70,6 +87,7 @@ static partial class Program
             }
             if (args is ["--island-ui"])
             {
+                MicSessionTests();
                 var firstLine = Perf.Line();
                 Check("Perf sem Prime lê RAM positiva", Perf.RamMb > 0, firstLine);
                 Check("Perf inicia com CPU n/d", firstLine.Contains("CPU n/d"), firstLine);
@@ -136,6 +154,8 @@ static partial class Program
             {
                 if (Application.Current == null) _ = new Application();
                 BannerTests();
+                InboxCleanupTests();
+                InboxReplyTests();
                 WindowsNotificationDeduplication();
                 WindowsNotificationsWithoutPackage();
                 ReplyTests();
@@ -1205,6 +1225,7 @@ static partial class Program
 
     static int RunTests()
     {
+        MicSessionTests();
         NotifyFailureTests();   // primeiro: prova o aviso sem nenhuma Application WPF criada
         AccentTests();
         CaptureRequestTests();
@@ -1292,6 +1313,8 @@ static partial class Program
         OrbLife();
         OrbIntelligence();
         WhatsAppDrafts();
+        InboxCleanupTests();
+        InboxReplyTests();
         WindowsNotificationDeduplication();
         WindowsNotificationsWithoutPackage();
         ReplyTests();
@@ -2900,12 +2923,13 @@ static partial class Program
         Check("sai de trás do balão: escondido, meio rosto, inteiro", before >= OrbSpy.Ball && half is < 0 and > -OrbSpy.Ball && Math.Abs(OrbSpy.Emerge(OrbSpy.Out) + OrbSpy.Gap + OrbSpy.Ball) < .01);
 
         // Quem não está na agenda aparece pelo número: não achando pelo nome, a conversa abre com o texto pronto.
-        var (search, installed, launch) = (WhatsApp.Search, WhatsApp.Installed, WhatsApp.Launch);
+        var (search, installed, launch, number) = (WhatsApp.Search, WhatsApp.Installed, WhatsApp.Launch, WhatsApp.ToNumber);
         var opened = new List<string>();
         try
         {
             WhatsApp.Installed = () => true;
             WhatsApp.Launch = opened.Add;
+            WhatsApp.ToNumber = (_, open, _) => { open(); return Task.FromResult(false); };
             WhatsApp.Search = (_, _, _, _, _) => Task.FromResult(new WhatsAppFound(WhatsAppPick.None, Array.Empty<string>()));
             var (found, _, _) = WhatsApp.SendAsync("+55 11 91234-5678", "Oi", null, default).GetAwaiter().GetResult();
             Check("número fora da agenda abre a conversa com o texto pronto", found.Pick == WhatsAppPick.Opened && opened is [var link] && link.Contains("phone=5511912345678"), string.Join(" ", opened));
@@ -2913,7 +2937,7 @@ static partial class Program
             (found, _, _) = WhatsApp.SendAsync("Alguém Desconhecido", "Oi", null, default).GetAwaiter().GetResult();
             Check("nome que não existe não abre nada", found.Pick == WhatsAppPick.None && opened.Count == 0);
         }
-        finally { (WhatsApp.Search, WhatsApp.Installed, WhatsApp.Launch) = (search, installed, launch); }
+        finally { (WhatsApp.Search, WhatsApp.Installed, WhatsApp.Launch, WhatsApp.ToNumber) = (search, installed, launch, number); }
     }
 
     static void MediaPillTests()
@@ -3218,6 +3242,31 @@ static partial class Program
         Check("capa expandida", Progress(306) == 1 && Progress(320) == 1);
         Check("trajetória da capa monotônica", Enumerable.Range(35, 271).All(h => Progress(h) <= Progress(h + 1)));
         Check("capa finita com alturas iguais", double.IsFinite(IslandWindow.CoverProgress(35, 35, 35)));
+        var app = Application.Current ?? new Application();
+        var previous = (app.ShutdownMode, Settings.Ephemeral, Settings.Current.Animations, CardCatalog.EnsurePage);
+        IslandWindow? win = null;
+        try
+        {
+            app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            Settings.Ephemeral = true;
+            Settings.Current.Animations = false;
+            win = new IslandWindow { RenderOnly = true, Left = -30000, Top = -30000, ShowActivated = false };
+            win.Show();
+            win.OpenPage("home");
+            var cover = new MediaTile().CoverBox;
+            cover.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0,
+                System.Windows.Input.MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
+            Check("clicar na capa do widget abre Mídia sem recolher", win.CurrentPageId == "media" && !win.CycleCollapsed);
+            var source = PresentationSource.FromVisual(win)!;
+            win.RaiseEvent(new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, source, 0,
+                System.Windows.Input.Key.Escape) { RoutedEvent = UIElement.KeyDownEvent });
+            Check("Esc em Mídia volta ao Início sem recolher", win.CurrentPageId == "home" && !win.CycleCollapsed);
+        }
+        finally
+        {
+            win?.Close();
+            (app.ShutdownMode, Settings.Ephemeral, Settings.Current.Animations, CardCatalog.EnsurePage) = previous;
+        }
     }
 
     static void SnakeTests()
@@ -4911,6 +4960,19 @@ static partial class Program
             Check("os destaques que apontam para um ajuste o encontram", Changelog.All.SelectMany(r => r.Highlights).Where(h => h.Go.Contains('/'))
                 .All(h => index.Any(e => e.Page == h.Go.Split('/')[0] && e.Title == h.Go.Split('/')[1])));
             Check("índice sem duplicata", repeated.Count == 0, string.Join(", ", repeated));
+            window.SelectPageForShot("notificacoes");
+            window.UpdateLayout();
+            Pump();
+            var cleanup = Inside<Dropdown>(window).Single(d => System.Windows.Automation.AutomationProperties.GetName(d).StartsWith("Limpeza automática"));
+            int prior = cleanup.Selected;
+            try
+            {
+                cleanup.Choose(Array.IndexOf(AppSettings.InboxClearIntervals, 180));
+                window.Flush();
+                Check("a busca e o seletor de limpeza apontam para o prazo de Notificações",
+                    Settings.Current.InboxAutoClearMinutes == 180 && index.Any(e => e.Page == "notificacoes" && e.Title == "Limpeza automática"));
+            }
+            finally { cleanup.Choose(prior); window.Flush(); }
             window.SelectPageForShot("novidades");
             window.UpdateLayout();
             Pump();

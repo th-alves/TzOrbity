@@ -14,6 +14,7 @@ public partial class IslandWindow
     /// <summary>Sessão de teste não registra atalhos; o ensaio do Esc (--escape) liga este.</summary>
     internal bool EscapeInTest { get; init; }
     internal bool EscapeHeld => _escapeOn;
+    internal Point? TestPointer { get; set; }
 
     /// <summary>
     /// A ilha pode ficar com o Esc agora? <paramref name="typing"/>: ela já tem o teclado, e a tecla chega sozinha.
@@ -23,12 +24,45 @@ public partial class IslandWindow
 
     bool AwayFromHome => _pageId != null && _pageId != "home" && S.IsOn("home");
 
+    // O WPF pode manter o foco lógico de um controle quando outra janela já tem o teclado.
+    // Uma janela WS_EX_NOACTIVATE não recebe KeyDown só porque o botão parece focado.
+    bool HasEscapeFocus
+    {
+        get
+        {
+            var foreground = Native.GetForegroundWindow();
+            // Durante uma troca o Windows pode ainda não informar a janela da frente.
+            return foreground == IntPtr.Zero ? IsActive : foreground == _hwnd && (IsActive || IsKeyboardFocusWithin);
+        }
+    }
+    bool EscapeBusy => _held != null || _hotkeysPaused || _palette.Visibility == Visibility.Visible
+        || _island.ContextMenu?.IsOpen == true || Mouse.Captured != null;
+    bool EscapeTarget => _st == St.Expanded && CanPollPages && AwayFromHome;
+
+    internal void EscapeHotkey()
+    {
+        // Uma mensagem já enfileirada pode chegar durante a troca de foco.
+        if (EscapeTarget && !EscapeBusy && CursorOnIsland()) GoHome();
+    }
+
+    bool _escapeQueued;
+    void QueueEscapeSync()
+    {
+        if (_closed || _escapeQueued || RenderOnly) return;
+        _escapeQueued = true;
+        // Button.Click pode trocar a página antes de o controle devolver a captura do mouse.
+        Dispatcher.InvokeAsync(() =>
+        {
+            _escapeQueued = false;
+            if (!_closed) SyncEscape();
+        }, DispatcherPriority.Input);
+    }
+
     void SyncEscape()
     {
         if (_hwnd == IntPtr.Zero || RenderOnly || Settings.Ephemeral && !EscapeInTest) return;
-        bool want = !_closed && WantsEscape(_st == St.Expanded && CanPollPages, AwayFromHome, _st == St.Expanded && CursorOnIsland(), IsActive,
-            _held != null || _hotkeysPaused || _palette.Visibility == Visibility.Visible || _island.ContextMenu?.IsOpen == true
-            || System.Windows.Forms.Control.MouseButtons != System.Windows.Forms.MouseButtons.None);
+        bool want = _st == St.Expanded && WantsEscape(CanPollPages, AwayFromHome, CursorOnIsland(), HasEscapeFocus,
+            EscapeBusy || System.Windows.Forms.Control.MouseButtons != System.Windows.Forms.MouseButtons.None);
         if (want == _escapeOn) return;
         if (want) _escapeOn = Native.RegisterHotKey(_hwnd, EscapeKey, 0x4000, 0x1B);
         else { Native.UnregisterHotKey(_hwnd, EscapeKey); _escapeOn = false; }
@@ -55,9 +89,9 @@ public partial class IslandWindow
     /// </summary>
     void OnEscape(KeyEventArgs e)
     {
-        if (e.Handled || e.Key != Key.Escape || _st != St.Expanded) return;
+        if (e.Handled || e.Key != Key.Escape || e.IsRepeat || _st != St.Expanded || _held != null) return;
         if (GoHome()) { e.Handled = true; return; }
-        if (e.IsRepeat || S.PinIsland || TypingInText(e.OriginalSource)) return;
+        if (S.PinIsland || TypingInText(e.OriginalSource)) return;
         Collapse();
         e.Handled = true;
     }

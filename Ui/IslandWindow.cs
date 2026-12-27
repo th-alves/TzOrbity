@@ -390,6 +390,9 @@ public sealed partial class IslandWindow : Window, IFrameSink
         // Teclado: Esc volta ao Início, Ctrl+K abre a paleta, Tab/setas trocam de página na barra lateral.
         PreviewKeyDown += (_, e) => OnWindowKey(e);
         KeyDown += (_, e) => OnEscape(e);
+        IsKeyboardFocusWithinChanged += (_, _) => SyncEscape();
+        AddHandler(Mouse.PreviewMouseUpEvent, new MouseButtonEventHandler((_, _) => QueueEscapeSync()), true);
+        LostMouseCapture += (_, _) => QueueEscapeSync();
         Action onEco = () => Dispatcher.InvokeAsync(ApplyEco); _onEco = onEco; Eco.Changed += onEco;
         Game.Changed += OnGameChanged;
         Settings.ChangedKind += OnSettingsChanged;
@@ -663,6 +666,8 @@ public sealed partial class IslandWindow : Window, IFrameSink
         _island.MouseWheel += OnIslandWheel;
         _island.MouseDown += OnIslandMiddle;
         _island.MouseLeave += (_, _) => { _hoverT.Stop(); if (_st == St.Expanded) ArmCollapse(); };
+        _root.MouseEnter += (_, _) => SyncEscape();
+        _root.MouseLeave += (_, _) => SyncEscape();
         // No canvas inteiro, não só no corpo: mexer o mouse na barra lateral também é uso (antes a barra não
         // renovava a atividade e a ilha recolhia por inatividade com o ponteiro em cima dela).
         _root.PreviewMouseMove += (_, e) => _activity = DateTime.Now;
@@ -713,6 +718,8 @@ public sealed partial class IslandWindow : Window, IFrameSink
         var mExit = new MenuItem { Header = "Sair do TzOrbity" }; mExit.Click += (_, _) => Application.Current.Shutdown();
         menu.Items.Add(mTog); menu.Items.Add(mPin); menu.Items.Add(mHome); menu.Items.Add(mEdit); menu.Items.Add(mCfg); menu.Items.Add(new Separator()); menu.Items.Add(mExit);
         _island.ContextMenu = menu;
+        menu.Opened += (_, _) => SyncEscape();
+        menu.Closed += (_, _) => SyncEscape();
 
         // Futuristic Apple gradient border glow
         _outline.Stroke = new LinearGradientBrush(
@@ -863,7 +870,7 @@ public sealed partial class IslandWindow : Window, IFrameSink
             else if (w.ToInt32() == 4) TogglePalette();
             else if (w.ToInt32() == 5) Recenter();
             else if (w.ToInt32() == 6) QuickCapture();
-            else if (w.ToInt32() == EscapeKey) GoHome();
+            else if (w.ToInt32() == EscapeKey) EscapeHotkey();
         }
         else if (msg == Native.WM_CLIPBOARDUPDATE) Svc.Clipboard.OnSystemUpdate();
         else if (msg == Native.WM_NCHITTEST)
@@ -973,6 +980,7 @@ public sealed partial class IslandWindow : Window, IFrameSink
     {
         if (_hotkeysPaused == on || _hwnd == IntPtr.Zero) return;
         _hotkeysPaused = on;
+        SyncEscape();
         if (!on) { RegisterHotkeys(); return; }
         Native.UnregisterHotKey(_hwnd, 1); Native.UnregisterHotKey(_hwnd, 2); Native.UnregisterHotKey(_hwnd, 6);
     }
@@ -2485,10 +2493,13 @@ public sealed partial class IslandWindow : Window, IFrameSink
         }
         var order = _navBtns.Keys.ToList();
         _dir = prev != null && order.IndexOf(id) < order.IndexOf(_pageId ?? id) ? -1 : 1;
-        if (RailOn && !RenderOnly && PageWidth != PageSize(S, id, AvailableBody).w && Native.GetCursorPos(out var cursor))
+        var nextSize = PageSize(S, id, AvailableBody);
+        if (RailOn && !RenderOnly && (PageWidth != nextSize.w || PageHeight != nextSize.h) &&
+            Native.GetCursorPos(out var cursor))
         {
             var pos = PointFromScreen(new Point(cursor.X, cursor.Y));
-            if (OnRail(pos)) { _railClick = pos; _collapseT.Stop(); }
+            // A troca pode tirar a barra ou o widget clicado debaixo de um ponteiro parado.
+            if (CursorOnIsland(pos)) { _railClick = pos; _collapseT.Stop(); }
         }
         EndCoverFlight();
         _pageId = id;
@@ -2529,6 +2540,7 @@ public sealed partial class IslandWindow : Window, IFrameSink
         else Motion.Rest(next.View, 1, 0);
         MoveDot();
         SyncGuests();
+        SyncEscape();
         _loop.Kick();
     }
 
@@ -3659,6 +3671,7 @@ public sealed partial class IslandWindow : Window, IFrameSink
         int ex = Native.GetWindowLong(_hwnd, Native.GWL_EXSTYLE);
         Native.SetWindowLong(_hwnd, Native.GWL_EXSTYLE, ex | Native.WS_EX_NOACTIVATE);
         if (_st == St.Expanded) ArmCollapse();
+        SyncEscape();
     }
 
     bool GestureOk => S.CollapsedGestures && _st == St.Collapsed && !_noExpand;
@@ -3798,8 +3811,13 @@ public sealed partial class IslandWindow : Window, IFrameSink
     bool CursorOnIsland()
     {
         if (!IsVisible) return false;
-        if (!Native.GetCursorPos(out var pt)) return _island.IsMouseOver;
-        var p = PointFromScreen(new Point(pt.X, pt.Y));
+        if (EscapeInTest && TestPointer is Point test) return CursorOnIsland(test);
+        if (!Native.GetCursorPos(out var pt)) return _island.IsMouseOver || _nav.IsMouseOver;
+        return CursorOnIsland(PointFromScreen(new Point(pt.X, pt.Y)));
+    }
+
+    bool CursorOnIsland(Point p)
+    {
         double w = Math.Max(1, _w.Value), h = Math.Max(1, _h.Value), left = BodyLeft(w), top = _island.Margin.Top;
         double rb = Math.Clamp(_r.Value, 0, Math.Min(w, h) / 2);
         bool inside = Floating
@@ -4376,7 +4394,12 @@ public sealed partial class IslandWindow : Window, IFrameSink
     void HookForeground()
     {
         if (_fgHook != IntPtr.Zero) return;
-        _fgProc = (_, _, _, _, _, _, _) => Dispatcher.InvokeAsync(CheckFullscreen, DispatcherPriority.Background);
+        _fgProc = (_, _, _, _, _, _, _) => Dispatcher.InvokeAsync(() =>
+        {
+            if (_closed) return;
+            SyncEscape();
+            CheckFullscreen();
+        }, DispatcherPriority.Input);
         // EVENT_SYSTEM_MINIMIZESTART/END: minimizar uma janela que não está em primeiro plano não troca o foco.
         _minProc = (_, _, _, _, _, _, _) => Dispatcher.InvokeAsync(GlassBehindChanged, DispatcherPriority.Background);
         try

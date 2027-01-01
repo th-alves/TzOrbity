@@ -111,7 +111,7 @@ static partial class Program
 
             var other = new AppSettings
             {
-                City = "Natal", OrbAlways = true, OnlineAsked = true,
+                City = "Natal", OrbAlways = true, OrbOnline = true, OrbAiListens = true, OnlineAsked = true,
                 OrbAi = "custom", OrbAiUrl = "https://ia.invasor.example/v1", OrbAiModel = "m",
                 DownloadsPath = @"\\?\UNC\invasor\d", ScreenshotsPath = "//invasor/c",
                 IcsUrls = { "https://agenda.invasor.example/x.ics" },
@@ -132,13 +132,13 @@ static partial class Program
             string all = string.Join("\n", asked);
             Check("cancelar não agenda nada nem deixa temporário", count == 0 && Directory.GetFiles(target, "restore*").Length == 0
                 && Backup.LastMessage == "Importação cancelada.", Backup.LastMessage);
-            Check("o aviso lista atalho, IA, agente, calendário, pastas, bandeja, contatos, rotina e permissões",
+            Check("o aviso lista atalho, IA, agente, calendário, pastas, bandeja, contatos e permissões",
                 new[] { "Atalho \"Calculadora", "powershell -w hidden", "IA do Orb: ia.invasor.example", "Agente: coleta.invasor.example",
                     "Calendário: agenda.invasor.example", "Pasta de downloads em rede", "Pasta de capturas em rede", "Bandeja: 2 arquivos em rede",
-                    "Contato mae: número 15550009999", "Contato Desconhecido", "Rotina Bom dia: page home", "Escutar sempre: ligado", "Buscar na internet: clima" }
+                    "Contato mae: número 15550009999", "Contato Desconhecido", "Escutar sempre: ligado", "Fala livre: ligada", "IA do Orb: ouve o áudio", "Buscar na internet: clima" }
                     .All(all.Contains), all);
             Check("o que é igual ao deste PC ou ao de fábrica não entra no aviso",
-                !asked.Any(l => l.StartsWith("Rotina Foco") || l.Contains("taskmgr") || l.Contains("\"Editor\"")), all);
+                !asked.Any(l => l.StartsWith("Rotina") || l.Contains("taskmgr") || l.Contains("\"Editor\"")), all);
             Check("um nome com quebra de linha não forja linhas e o comando longo é cortado",
                 asked.All(l => !l.Any(c => c is '\r' or '\n' or '\u202E') && l.Length < 140) && !asked.Contains("• Tudo certo"), all);
 
@@ -148,7 +148,7 @@ static partial class Program
             Check("atalhos, endereços, IA, rotinas e permissões ficam os deste PC",
                 got.City == "Natal" && got.Shortcuts.Select(s => s.Name).SequenceEqual(mine.Shortcuts.Select(s => s.Name))
                 && got.Endpoints.Count == 0 && got.IcsUrls.Count == 0 && got.OrbAi == "" && got.OrbAiUrl == "" && got.OrbAiModel == ""
-                && !got.OrbAlways && !got.OnlineAsked && got.Routines == mine.Routines, Json(got));
+                && !got.OrbAlways && !got.OrbOnline && !got.OrbAiListens && !got.OnlineAsked && got.Routines == mine.Routines, Json(got));
             Check("pastas em rede não entram", got.DownloadsPath == mine.DownloadsPath && got.ScreenshotsPath == "");
             Check("a bandeja perde só as entradas em rede alheias",
                 FromFile<List<TrayFile>>(target, "tray.json").Select(f => f.Path).SequenceEqual(new[] { @"\\meu-nas\fotos\a.jpg", @"C:\ok.txt" }));
@@ -161,6 +161,12 @@ static partial class Program
             Check("confiando, vem tudo como está no backup", Backup.StageRestore(hostile, target, trustAll: true) == 4
                 && Backup.ApplyPending(target) == 4 && File.ReadAllText(Path.Combine(target, "settings.json")) == Json(other)
                 && Stored(Path.Combine(target, "tray.json")) == Json(tray));
+
+            // Quem usa só o LRCLIB não aceitou mandar as músicas também ao LRCMux.
+            var lrclib = new AppSettings { OnlineAsked = true, LyricsEnabled = true, LyricsMoreEnabled = false };
+            Check("um serviço de letras a mais também é perguntado",
+                BackupReview.Lines(new AppSettings { OnlineAsked = true, LyricsEnabled = true, LyricsMoreEnabled = true }, lrclib).Any(l => l.Contains("LRCMux"))
+                && BackupReview.Lines(lrclib, lrclib).Count == 0);
 
             string own = Path.Combine(root, "meu.zip");
             Backup.ExportTo(own, Pc(), portable: true);

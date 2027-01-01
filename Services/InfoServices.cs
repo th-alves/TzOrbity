@@ -12,6 +12,7 @@ public sealed class WeatherService
     public bool Ok;
     public double Temp;
     public int Code;
+    public bool Night;
     public List<Day> Days { get; private set; } = new();
     public event Action? Changed;
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 1 << 20 };
@@ -69,7 +70,7 @@ public sealed class WeatherService
         _lat = s.Latitude; _lon = s.Longitude;
         int request = ++_request;
         var url = string.Format(CultureInfo.InvariantCulture,
-            "https://api.open-meteo.com/v1/forecast?latitude={0}&longitude={1}&current=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=4&timezone=auto",
+            "https://api.open-meteo.com/v1/forecast?latitude={0}&longitude={1}&current=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=4&timezone=auto",
             s.Latitude, s.Longitude);
         try
         {
@@ -111,6 +112,7 @@ public sealed class WeatherService
         var cur = root.GetProperty("current");
         Temp = cur.GetProperty("temperature_2m").GetDouble();
         Code = cur.GetProperty("weather_code").GetInt32();
+        Night = cur.TryGetProperty("is_day", out var day) && day.GetInt32() == 0;
         var d = root.GetProperty("daily");
         var times = d.GetProperty("time").EnumerateArray().Select(x => DateTime.Parse(x.GetString()!, CultureInfo.InvariantCulture)).ToList();
         var codes = d.GetProperty("weather_code").EnumerateArray().Select(x => x.GetInt32()).ToList();
@@ -149,16 +151,10 @@ public sealed class WeatherService
         return (f.GetProperty("name").GetString() ?? q, f.GetProperty("latitude").GetDouble(), f.GetProperty("longitude").GetDouble());
     }
 
-    public static string Emoji(int c) => c switch
-    {
-        0 => "☀️", 1 or 2 => "🌤️", 3 => "☁️", 45 or 48 => "🌫️", >= 51 and <= 57 => "🌦️",
-        >= 61 and <= 67 => "🌧️", >= 71 and <= 77 => "❄️", >= 80 and <= 82 => "🌦️", >= 95 => "⛈️", _ => "🌡️"
-    };
-
     /// <summary>Ícone vetorial do clima (mesmo traço dos outros ícones da interface, sem emoji colorido).</summary>
-    public static string Icon(int c) => c switch
+    public static string Icon(int c, bool night = false) => c switch
     {
-        0 => "sun", 1 or 2 => "partly", 3 => "cloud", 45 or 48 => "fog", >= 51 and <= 57 => "drizzle",
+        0 or 1 or 2 when night => "moon", 0 => "sun", 1 or 2 => "partly", 3 => "cloud", 45 or 48 => "fog", >= 51 and <= 57 => "drizzle",
         >= 61 and <= 67 or >= 80 and <= 82 => "rain", >= 71 and <= 77 => "snow", >= 95 => "storm", _ => "cloud"
     };
 
@@ -190,6 +186,8 @@ public sealed class CalendarService
 {
     readonly JsonStore<List<CalEvent>> _local = new("events");
     List<CalEvent> _ics = new();
+    /// <summary>A última leitura boa de cada link: um calendário que não respondeu continua na tela.</summary>
+    readonly Dictionary<string, List<CalEvent>> _read = new(StringComparer.Ordinal);
     public event Action? Changed;
     public int ExternalCount => _ics.Count;
     // Teto no tamanho: um link errado ou hostil não pode encher a memória.
@@ -263,9 +261,20 @@ public sealed class CalendarService
         CancelRefresh();
         _sources = sources;
         // Eventos de um calendário removido não podem permanecer visíveis durante a busca do novo link.
-        if (_ics.Count > 0) { _ics = new(); Changed?.Invoke(); }
+        foreach (var gone in _read.Keys.Except(sources, StringComparer.Ordinal).ToList()) _read.Remove(gone);
+        Gather();
         return true;
     }
+
+    void Gather()
+    {
+        int before = _ics.Count;
+        _ics = _sources.Distinct(StringComparer.Ordinal).SelectMany(u => _read.GetValueOrDefault(u) ?? new()).ToList();
+        if (before + _ics.Count > 0) Changed?.Invoke();
+    }
+
+    /// <summary>O link deixou de valer (removido ou sem permissão). Qualquer outra falha é passageira e não apaga a agenda.</summary>
+    internal static bool LinkGone(Exception e) => e is HttpRequestException { StatusCode: HttpStatusCode.NotFound or HttpStatusCode.Gone or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden };
 
     void CancelRefresh()
     {
@@ -289,25 +298,32 @@ public sealed class CalendarService
     async Task RefreshSourcesAsync(string[] sources, CancellationTokenSource request)
     {
         var token = request.Token;
-        var all = new List<CalEvent>();
+        var found = new Dictionary<string, List<CalEvent>>(StringComparer.Ordinal);
+        var lost = new List<string>();
         try
         {
-            foreach (var url in sources)
+            foreach (var url in sources.Distinct(StringComparer.Ordinal))
             {
                 token.ThrowIfCancellationRequested();
                 try
                 {
                     var text = await Http.GetStringAsync(url, token);
                     token.ThrowIfCancellationRequested();
-                    all.AddRange(await Task.Run(() => ParseIcs(text, "Calendário externo", token), token));
+                    found[url] = await Task.Run(() => ParseIcs(text, "Calendário externo", token), token);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
-                catch (Exception e) { if (token.IsCancellationRequested) return; Log.Write(e); }
+                catch (Exception e)
+                {
+                    if (token.IsCancellationRequested) return;
+                    if (LinkGone(e)) lost.Add(url);
+                    if (!WeatherService.Transient(e)) Log.Write(e);       // sem internet não é defeito
+                }
             }
             if (_stopped || _suspended || Settings.Ephemeral || token.IsCancellationRequested || !ReferenceEquals(_refresh, request)
                 || !sources.SequenceEqual(SourceSnapshot(Settings.Current.IcsUrls), StringComparer.Ordinal)) return;
-            _ics = all;
-            Changed?.Invoke();
+            foreach (var url in lost) _read.Remove(url);
+            foreach (var (url, events) in found) _read[url] = events;
+            Gather();
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         finally
@@ -327,16 +343,17 @@ public sealed class CalendarService
     public bool IsLocal(CalEvent e) => _local.Data.Contains(e);
 
     /// <summary>
-    /// Janela de expansão das recorrências. A Agenda e a pílula só consultam de agora a ~14 dias;
-    /// 90 dias cobrem a grade inteira sem gerar ocorrências demais.
+    /// O quanto do calendário externo a ilha guarda: do começo do mês passado (com a semana que a grade mostra antes dele)
+    /// até meio ano à frente. A Agenda deixa andar pelos meses, e um mês já vivido apareceria vazio.
     /// </summary>
-    public const int HorizonDays = 90;
+    public const int HorizonDays = 180;
+    internal static (DateTime From, DateTime To) Span(DateTime now) => (new DateTime(now.Year, now.Month, 1).AddMonths(-1).AddDays(-7), now.AddDays(HorizonDays));
 
     public static List<CalEvent> ParseIcs(string text, string source)
         => ParseIcs(text, source, default(CancellationToken));
 
     internal static List<CalEvent> ParseIcs(string text, string source, CancellationToken token)
-        => Parse(text, source, DateTime.Now.AddDays(-1), DateTime.Now.AddDays(HorizonDays), token);
+        => Parse(text, source, Span(DateTime.Now).From, Span(DateTime.Now).To, token);
 
     // Tetos contra um arquivo hostil (ou estragado): nenhum calendário de verdade chega perto deles.
     const int MaxRaws = 50_000, MaxEvents = 20_000, MaxText = 500;
@@ -597,7 +614,21 @@ public sealed class CalendarService
 
     static void Join(Raw e, string text) { if (e.Link.Length == 0) e.Link = MeetingLink.Find(text); }
 
-    static string Unescape(string s) => s.Replace("\\n", " ").Replace("\\,", ",").Replace("\\;", ";").Replace("\\\\", "\\");
+    /// <summary>Tira os escapes numa passada só: em "C:\\\\notas" a segunda barra já foi usada, e o "n" é só uma letra.</summary>
+    internal static string Unescape(string s)
+    {
+        if (!s.Contains('\\')) return s;
+        var text = new System.Text.StringBuilder(s.Length);
+        for (int i = 0; i < s.Length; i++)
+        {
+            if (s[i] != '\\' || i + 1 == s.Length) { text.Append(s[i]); continue; }
+            char next = s[++i];
+            if (next is 'n' or 'N') text.Append(' ');
+            else if (next is ',' or ';' or '\\') text.Append(next);
+            else text.Append('\\').Append(next);
+        }
+        return text.ToString();
+    }
 
     /// <summary>Lê DTEND/EXDATE/RECURRENCE-ID/UNTIL já na hora local.</summary>
     static (DateTime dt, bool allDay) ParseDt(string key, string val)
@@ -748,6 +779,7 @@ public class Note
     /// <summary>Conteúdo formatado (negrito, listas, títulos…) em XAML de FlowDocument. Vazio = nota antiga só com texto.</summary>
     public string? Rich { get; set; }
     public DateTime Updated { get; set; } = DateTime.Now;
+    [JsonIgnore] public bool Blank => string.IsNullOrWhiteSpace(Text);
     [JsonIgnore]
     public string Title
     {
@@ -802,11 +834,37 @@ public sealed class NotesStore
     readonly JsonStore<List<Note>> _s = new("notes");
     public List<Note> Items => _s.Data;
     public Note Add() { var n = new Note(); Items.Insert(0, n); _s.Save(); return n; }
-    public void Remove(Note n) { Items.Remove(n); _s.Save(); }
     public void Save() => _s.Save();
+
+    // As apagadas ficam só na memória, enquanto o Desfazer está à vista: o arquivo já é gravado sem elas.
+    readonly Stack<(Note Note, int Index)> _gone = new();
+    /// <summary>Quantas notas o Desfazer ainda traz de volta.</summary>
+    public int Gone => _gone.Count;
+    public DateTime GoneAt { get; internal set; }
+
+    public void Remove(Note n)
+    {
+        int index = Items.IndexOf(n);
+        if (index < 0) return;
+        Items.RemoveAt(index);
+        if (!n.Blank) { _gone.Push((n, index)); GoneAt = DateTime.Now; }       // uma nota vazia não tem o que trazer de volta
+        _s.Save();
+    }
+
+    /// <summary>Traz de volta a última nota apagada, no lugar em que estava.</summary>
+    public Note? Restore()
+    {
+        if (!_gone.TryPop(out var last)) return null;
+        if (Items.Count == 1 && Items[0].Blank) Items.Clear();       // a folha em branco posta no lugar da única nota
+        Items.Insert(Math.Min(last.Index, Items.Count), last.Note);
+        _s.Save();
+        return last.Note;
+    }
+
+    public void Forget() => _gone.Clear();
 }
 
-public sealed class TasksStore
+public sealed partial class TasksStore
 {
     readonly JsonStore<List<TaskItem>> _s = new("tasks");
     public List<TaskItem> Items => _s.Data;
@@ -826,7 +884,7 @@ public sealed class TasksStore
         });
         Save();
     }
-    public void Remove(TaskItem t) { Items.Remove(t); Save(); }
+    public void Remove(TaskItem t) { Keep(t); Items.Remove(t); Save(); }      // Keep: TasksUndo
 
     /// <summary>
     /// Concluir uma tarefa que repete adianta o lembrete para o próximo ciclo: ela fica riscada até o dia/hora

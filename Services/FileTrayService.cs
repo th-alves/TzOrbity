@@ -25,12 +25,31 @@ public sealed class FileTrayService
     static Dispatcher Ui => Application.Current.Dispatcher;
     static readonly string[] Temp = { ".crdownload", ".tmp", ".part", ".partial", ".download", ".opdownload" };
     bool _started;
+    readonly List<TrayFile> _away = new();     // num pendrive ou disco desligado agora: fora da lista, mas não esquecidos
+    DispatcherTimer? _retry;
+
+    /// <summary>Um arquivo apagado sai da bandeja; um que está num disco desligado espera o disco voltar.</summary>
+    internal static (List<TrayFile> Here, List<TrayFile> Away) Sort(IEnumerable<TrayFile> files, Func<string, bool> exists)
+    {
+        var drives = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        List<TrayFile> here = new(), away = new();
+        foreach (var f in files)
+        {
+            string root = System.IO.Path.GetPathRoot(f.Path) ?? "";
+            if (root.Length > 0 && !drives.TryGetValue(root, out _)) drives[root] = exists(root);
+            if (root.Length > 0 && !drives[root]) away.Add(f);
+            else if (exists(f.Path)) here.Add(f);
+        }
+        return (here, away);
+    }
 
     public void Start()
     {
         if (_started) return;
         _started = true;
-        foreach (var f in _store.Data.Where(f => File.Exists(f.Path) || Directory.Exists(f.Path))) Items.Add(f);
+        var (here, away) = Sort(_store.Data, System.IO.Path.Exists);
+        _away.AddRange(away);
+        foreach (var f in here) Items.Add(f);
         Rewatch();
         Settings.Changed += Rewatch;
     }
@@ -40,6 +59,7 @@ public sealed class FileTrayService
         if (!_started) return;
         _started = false;
         Settings.Changed -= Rewatch;
+        _retry?.Stop();
         StopWatch(ref _dl);
         StopWatch(ref _ss);
     }
@@ -53,7 +73,30 @@ public sealed class FileTrayService
         if (Svc.Downloads.Reconfigure(directory) && directory != null && _dl != null)
             Svc.Downloads.Wake(_dl.Lifetime.Token); // também detecta o que já estava na pasta ao abrir
         Setup(ref _ss, enabled && s.WatchScreenshots, s.ScreenshotsPath, "Capturas de tela");
+        // A pasta pode estar num disco que ainda não voltou: sem olhar de novo, os avisos ficariam mudos até mexer nos Ajustes.
+        bool missing = enabled && (s.WatchDownloads && _dl == null || s.WatchScreenshots && _ss == null);
+        if (missing && _retry == null) { _retry = new() { Interval = RetryEvery }; _retry.Tick += OnRetry; }
+        if (missing) _retry!.Start(); else _retry?.Stop();
     }
+
+    internal static TimeSpan RetryEvery = TimeSpan.FromMinutes(1);
+
+    async void OnRetry(object? sender, EventArgs e)
+    {
+        var s = Settings.Current;
+        string[] wanted = { s.WatchDownloads && _dl == null ? s.DownloadsPath : "", s.WatchScreenshots && _ss == null ? s.ScreenshotsPath : "" };
+        // Fora da tela: perguntar por uma pasta de rede desligada demora segundos.
+        if (await Task.Run(() => wanted.Any(Directory.Exists)) && _started) Rewatch();
+    }
+
+    /// <summary>O Windows parou de avisar sobre a pasta (disco tirado, pasta apagada). Avisos demais de uma vez não contam: ele continua.</summary>
+    void Lost(CancellationToken token) => Ui.InvokeAsync(() =>
+    {
+        if (!_started || token.IsCancellationRequested) return;
+        if (_dl?.Lifetime.Token == token) StopWatch(ref _dl);
+        else if (_ss?.Lifetime.Token == token) StopWatch(ref _ss);
+        Rewatch();
+    });
 
     void StopWatch(ref Watch? watch)
     {
@@ -99,7 +142,8 @@ public sealed class FileTrayService
             {
                 if (token.IsCancellationRequested) return;
                 Log.Write(e.GetException());
-                if (origin == "Downloads") Svc.Downloads.Wake(token);
+                if (e.GetException() is not InternalBufferOverflowException) Lost(token);
+                else if (origin == "Downloads") Svc.Downloads.Wake(token);
             };
             nw.Files.EnableRaisingEvents = true;
         }
@@ -170,6 +214,7 @@ public sealed class FileTrayService
     public void Add(string path, bool auto = false, string origin = "Manual")
     {
         if (!Settings.Current.IsOn("clipboard") || Items.Any(i => string.Equals(i.Path, path, StringComparison.OrdinalIgnoreCase))) return;
+        _away.RemoveAll(f => string.Equals(f.Path, path, StringComparison.OrdinalIgnoreCase));      // o disco voltou: não guardar duas vezes
         var t = new TrayFile { Path = path, Auto = auto, Origin = origin };
         Items.Insert(0, t);
         while (Items.Count > 60) Items.RemoveAt(Items.Count - 1);
@@ -183,8 +228,9 @@ public sealed class FileTrayService
     {
         _store.Data.Clear();
         _store.Data.AddRange(Items);
+        _store.Data.AddRange(_away.Take(60));
         _store.Save();
     }
 
-    public void Clear() { Items.Clear(); Persist(); }
+    public void Clear() { Items.Clear(); _away.Clear(); Persist(); }
 }

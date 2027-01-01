@@ -141,7 +141,7 @@ public sealed class AyaHeader : Grid
     readonly TextBlock _title, _date, _clock;
     readonly BatteryPill _level = new();
     readonly Border _battery;
-    readonly Button _pin;
+    readonly Button _pin, _moon, _light;
     readonly StackPanel _left = new()
     {
         Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
@@ -187,6 +187,33 @@ public sealed class AyaHeader : Grid
             SyncPin();
         };
         _left.Children.Add(_pin);
+        // A lua: um toque silencia tudo; o botão direito abre as opções.
+        _moon = new Button
+        {
+            Style = K.Ghost, Width = 26, Height = 26, Padding = new Thickness(0), Tag = new CornerRadius(13),
+            Margin = new Thickness(K.Gap / 4, 0, 0, 0), Cursor = Cursors.Hand
+        };
+        FK.Focusable(_moon, null);
+        Interaction.Press(_moon);
+        _moon.Click += (_, _) =>
+        {
+            // Ligado só pelo horário, chamada ou foco, o toque também desliga: o motivo aparece na dica.
+            Dnd.Toggle();
+            SyncMoon();
+        };
+        _moon.MouseRightButtonUp += (_, e) => { e.Handled = true; IslandWindow.Instance?.OpenSettings("naoperturbe"); };
+        _left.Children.Add(_moon);
+        // O velocímetro: um toque desliga tudo o que pesa (Configurações > Desempenho); outro devolve.
+        _light = new Button
+        {
+            Style = K.Ghost, Width = 26, Height = 26, Padding = new Thickness(0), Tag = new CornerRadius(13),
+            Margin = new Thickness(K.Gap / 4, 0, 0, 0), Cursor = Cursors.Hand
+        };
+        FK.Focusable(_light, null);
+        Interaction.Press(_light);
+        _light.Click += (_, _) => { LightMode.Toggle(); SyncLight(); };
+        _light.MouseRightButtonUp += (_, e) => { e.Handled = true; IslandWindow.Instance?.OpenSettings("desempenho"); };
+        _left.Children.Add(_light);
         // Sem título (Mídia e Início) a esquerda termina no alfinete.
         var name = left ?? (title.Length > 0 ? _title : null);
         if (name != null)
@@ -219,7 +246,29 @@ public sealed class AyaHeader : Grid
         right.Children.Add(_battery);
         Children.Add(right.At(col: 1));
         SyncPin();
+        SyncMoon();
+        SyncLight();
         SyncBattery(false);
+    }
+
+    void SyncLight()
+    {
+        bool on = Settings.Current.LightMode;
+        _light.Content = Ico.Make("gauge", 14, on ? K.Accent : K.Faint, 1.8);
+        _light.Background = on ? K.AccentSoft : Brushes.Transparent;
+        string name = on ? "Desligar modo leve" : "Ligar modo leve";
+        _light.ToolTip = (on ? $"{name}\nSeus ajustes voltam como estavam" : $"{name}\nDesliga o que mais pesa no computador") + "\nBotão direito: opções";
+        AutomationProperties.SetName(_light, name);
+    }
+
+    void SyncMoon()
+    {
+        bool on = Dnd.Active;
+        _moon.Content = Ico.Make("moon", 14, on ? K.Violet : K.Faint, 1.8);
+        _moon.Background = on ? AyaKit.Soft(K.Violet, 0x33) : Brushes.Transparent;
+        string name = on ? "Desligar Não Perturbe" : "Ligar Não Perturbe";
+        _moon.ToolTip = (on ? $"{name} · {Dnd.Why()}" : name) + "\nBotão direito: opções";
+        AutomationProperties.SetName(_moon, name);
     }
 
     /// <summary>Lápis ao lado do alfinete (só o Início usa).</summary>
@@ -234,7 +283,7 @@ public sealed class AyaHeader : Grid
         FK.Focusable(_edit, null);
         Interaction.Press(_edit);
         _edit.Click += (_, _) => edit();
-        _left.Children.Insert(2, _edit);
+        _left.Children.Insert(_left.Children.IndexOf(_light) + 1, _edit);
         SetEditing(false);
     }
 
@@ -263,7 +312,8 @@ public sealed class AyaHeader : Grid
         AutomationProperties.SetName(_edit, name);
     }
 
-    public void SetTitle(string t) => _title.Text = t;
+    /// <summary>Como a data é escrita; uma página de cabeçalho cheio dispensa o ano.</summary>
+    public string DateFormat { get; init; } = "ddd dd MMM yyyy";
 
     /// <summary>Em larguras estreitas some só a data (o relógio e o restante do cabeçalho ficam).</summary>
     public void ShowDate(bool show) => _date.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
@@ -275,10 +325,13 @@ public sealed class AyaHeader : Grid
         SetEditing(_editing);        // o atalho citado na dica pode ter mudado com a página fechada
         Tick();
         _t.Tick += OnTick; _t.Start();
-        _onSettings = _ => { SyncPin(); SyncBattery(false); };
+        _onSettings = _ => { SyncPin(); SyncLight(); SyncBattery(false); };
         Settings.ChangedKind += _onSettings;
         Svc.Battery.Changed += OnBattery;
+        Dnd.Changed += SyncMoon;
         SyncPin();
+        SyncMoon();
+        SyncLight();
         SyncBattery(false);
         if (_battery.IsVisible && Settings.Current.Animate) _level.Fill();
     }
@@ -290,6 +343,7 @@ public sealed class AyaHeader : Grid
         _t.Stop(); _t.Tick -= OnTick;
         _level.Settle();
         Svc.Battery.Changed -= OnBattery;
+        Dnd.Changed -= SyncMoon;
         if (_onSettings != null) { Settings.ChangedKind -= _onSettings; _onSettings = null; }
     }
 
@@ -303,7 +357,7 @@ public sealed class AyaHeader : Grid
         var now = DateTime.Now;
         _t.Interval = NextMinuteDelay(now);
         _clock.Text = now.ToString("HH:mm", CultureInfo.InvariantCulture);
-        var s = now.ToString("ddd dd MMM yyyy", AyaKit.Pt).Replace(".", "");
+        var s = now.ToString(DateFormat, AyaKit.Pt).Replace(".", "");
         _date.Text = s.Length > 0 ? char.ToUpper(s[0], AyaKit.Pt) + s[1..] : s;
     }
 
@@ -335,7 +389,7 @@ public sealed class AyaHeader : Grid
     {
         bool on = Settings.Current.PinIsland;
         _pin.Content = Ico.Make("pin", 14, on ? K.Accent : K.Faint, 1.8);
-        _pin.ToolTip = on ? "Soltar ilha (voltar a recolher sozinha)" : "Fixar ilha aberta";
+        _pin.ToolTip = on ? "Soltar ilha (voltar a fechar sozinha)" : "Fixar ilha aberta";
         AutomationProperties.SetName(_pin, on ? "Soltar ilha" : "Fixar ilha aberta");
     }
 }

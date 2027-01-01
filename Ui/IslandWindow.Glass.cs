@@ -9,7 +9,7 @@ public sealed partial class IslandWindow
     bool _capturing;
     int _captureFails;
     DateTime _captureFailAt;
-    /// <summary>Recaptura periódica do vidro enquanto a ilha está aberta (2 Hz: ~4 ms de captura+desfoque cada).</summary>
+    /// <summary>Recaptura periódica do vidro enquanto a ilha está aberta (ver <see cref="GlassEvery"/>).</summary>
     readonly DispatcherTimer _glassLive = new() { Interval = TimeSpan.FromMilliseconds(500) };
     /// <summary>Recolhida a ilha não refaz a foto sozinha: quando as janelas de trás mudam, espera a animação do Windows
     /// (minimizar leva ~250 ms) e fotografa uma vez. Sem isto a pílula guardava o navegador já minimizado.</summary>
@@ -92,7 +92,8 @@ public sealed partial class IslandWindow
 
     /// <summary>
     /// Captura a tela atrás da ilha para o vidro. A própria ilha (pill, banner ou conteúdo ainda saindo) entrava na captura e
-    /// aparecia borrada ao fundo, como "ilhas duplicadas". Agora a janela fica excluída da captura só durante o instante da foto.
+    /// aparecia borrada ao fundo, como "ilhas duplicadas". A <see cref="GlassCamera"/> a deixa de fora sem ninguém notar; sem ela,
+    /// a janela fica excluída de toda captura durante a foto, e por isso pisca em gravações.
     /// </summary>
     async void CaptureBackdrop()
     {
@@ -102,14 +103,33 @@ public sealed partial class IslandWindow
         if (_capturing) { _captureAgain = true; return; }
         _capturing = true;
         bool excluded = false;
-        IntPtr shadowHwnd = _shadowWin is { IsVisible: true } ? _shadowHwnd : IntPtr.Zero, auraHwnd = _auraWin is { IsVisible: true } aura ? aura.Handle : IntPtr.Zero, miniHwnd = _dlMini is { IsVisible: true } mini ? mini.Handle : IntPtr.Zero;
+        IntPtr shadowHwnd = _shadowWin is { IsVisible: true } ? _shadowHwnd : IntPtr.Zero, auraHwnd = _auraWin is { IsVisible: true } aura ? aura.Handle : IntPtr.Zero, miniHwnd = _dlMini is { IsVisible: true } mini ? mini.Handle : IntPtr.Zero, orbHwnd = _miniStage is { IsVisible: true } orb ? orb.Handle : IntPtr.Zero, agentHwnd = _agMini is { IsVisible: true } am ? am.Handle : IntPtr.Zero, callHwnd = _dcMini is { IsVisible: true } cm ? cm.Handle : IntPtr.Zero;
+        // O lugar e o tamanho da foto, com a ilha onde ela está agora.
+        ((IslandLook, double, double dpi, double, double) Key, int X, int Y, int W, int H)? Spot()
+        {
+            var k = GlassKey;
+            if (!Native.GetWindowRect(_hwnd, out var rc)) return null;
+            double padX = GlassPad, padY = S.BlurAmount;
+            int wpx = (int)((PageWidth + padX * 2) * k.dpi), hpx = (int)((PageHeight + TraySpan + padY) * k.dpi);
+            int x = rc.Left + (int)((rc.Right - rc.Left - wpx) / 2.0), y = rc.Top + (int)(_island.Margin.Top * k.dpi);
+            // O fundo é borrado e fica a 48–82% de opacidade: meia resolução é indistinguível em tela (ver GrabHalf).
+            return (k, x, y, Math.Max(1, wpx), Math.Max(1, hpx));
+        }
         try
         {
+            if (GlassCamera.Ready && Spot() is { } spot)
+            {
+                if (await GlassCamera.TakeAsync(spot.X, spot.Y, spot.W, spot.H, GlassSkips(), _glassKey == spot.Key ? _glassStamp : null) is { } seen) { Use(spot.Key, seen); return; }
+                if (!CanCaptureGlass || _hopping) return;
+            }
             try { excluded = Native.SetWindowDisplayAffinity(_hwnd, 0x11); } catch { }
             // O halo está em outra janela: sem excluí-la também, a sombra entraria na foto e ficaria no vidro.
             if (shadowHwnd != IntPtr.Zero) { try { Native.SetWindowDisplayAffinity(shadowHwnd, 0x11); } catch { } }
             if (auraHwnd != IntPtr.Zero) { try { Native.SetWindowDisplayAffinity(auraHwnd, 0x11); } catch { } }
             if (miniHwnd != IntPtr.Zero) { try { Native.SetWindowDisplayAffinity(miniHwnd, 0x11); } catch { } }
+            if (orbHwnd != IntPtr.Zero) { try { Native.SetWindowDisplayAffinity(orbHwnd, 0x11); } catch { } }
+            if (agentHwnd != IntPtr.Zero) { try { Native.SetWindowDisplayAffinity(agentHwnd, 0x11); } catch { } }
+            if (callHwnd != IntPtr.Zero) { try { Native.SetWindowDisplayAffinity(callHwnd, 0x11); } catch { } }
             // Sem a exclusão a foto pegaria a própria ilha, com o vidro velho dentro: ele nunca mais sairia de lá.
             if (!excluded)
             {
@@ -119,24 +139,8 @@ public sealed partial class IslandWindow
             }
             await Task.Delay(60);      // dá tempo ao DWM de aplicar a exclusão antes da cópia
             if (!CanCaptureGlass || _hopping) return;
-            var key = GlassKey;
-            double dpi = key.dpi;
-            if (!Native.GetWindowRect(_hwnd, out var rc)) return;
-            double padX = GlassPad, padY = S.BlurAmount;
-            int wpx = (int)((PageWidth + padX * 2) * dpi), hpx = (int)((PageHeight + TraySpan + padY) * dpi);
-            int x = rc.Left + (int)((rc.Right - rc.Left - wpx) / 2.0), y = rc.Top + (int)(_island.Margin.Top * dpi);
-            // O fundo é borrado e fica a 48–82% de opacidade: meia resolução é indistinguível em tela (ver GrabHalf).
-            int cw = Math.Max(1, wpx), ch = Math.Max(1, hpx);
-            var result = await GrabAsync(x, y, cw, ch, _glassKey == key ? _glassStamp : null);
-            if (result is not { } frame || !CanCaptureGlass) return;
-            if (NeedsGlassRetry(key == GlassKey, frame.image != null, frame.stamp, _glassStamp))
-            {
-                _ = Dispatcher.InvokeAsync(CaptureBackdrop, DispatcherPriority.Background);
-                return;
-            }
-            _captureFails = 0;
-            if (frame.image == null) { _blurGen++; return; }
-            ApplyGlassBlur(frame.image, frame.stamp);
+            if (Spot() is not { } at) return;
+            if (await GrabAsync(at.X, at.Y, at.W, at.H, _glassKey == at.Key ? _glassStamp : null) is { } frame) Use(at.Key, frame);
         }
         catch (Exception e)
         {
@@ -153,6 +157,9 @@ public sealed partial class IslandWindow
             if (shadowHwnd != IntPtr.Zero) { try { Native.SetWindowDisplayAffinity(shadowHwnd, ScreenCapture.Resting); } catch { } }
             if (auraHwnd != IntPtr.Zero) { try { Native.SetWindowDisplayAffinity(auraHwnd, ScreenCapture.Resting); } catch { } }
             if (miniHwnd != IntPtr.Zero) { try { Native.SetWindowDisplayAffinity(miniHwnd, ScreenCapture.Resting); } catch { } }
+            if (orbHwnd != IntPtr.Zero) { try { Native.SetWindowDisplayAffinity(orbHwnd, ScreenCapture.Resting); } catch { } }
+            if (agentHwnd != IntPtr.Zero) { try { Native.SetWindowDisplayAffinity(agentHwnd, ScreenCapture.Resting); } catch { } }
+            if (callHwnd != IntPtr.Zero) { try { Native.SetWindowDisplayAffinity(callHwnd, ScreenCapture.Resting); } catch { } }
             if (excluded) { try { Native.SetWindowDisplayAffinity(_hwnd, ScreenCapture.Resting); } catch { } }   // volta a aparecer em prints e gravações
             _capturing = false;
             if (_captureAgain)
@@ -160,6 +167,19 @@ public sealed partial class IslandWindow
                 _captureAgain = false;
                 _ = Dispatcher.InvokeAsync(CaptureBackdrop, DispatcherPriority.Background);
             }
+        }
+
+        void Use((IslandLook, double, double dpi, double, double) key, (BitmapSource? image, byte[] stamp) frame)
+        {
+            if (!CanCaptureGlass) return;
+            if (NeedsGlassRetry(key == GlassKey, frame.image != null, frame.stamp, _glassStamp))
+            {
+                _ = Dispatcher.InvokeAsync(CaptureBackdrop, DispatcherPriority.Background);
+                return;
+            }
+            _captureFails = 0;
+            if (frame.image == null) { _blurGen++; return; }
+            ApplyGlassBlur(frame.image, frame.stamp);
         }
     }
 
@@ -229,6 +249,9 @@ public sealed partial class IslandWindow
     bool CanCaptureGlass => !_closed && !RenderOnly && !_shotBehind && IsVisible && !_asleep && _hwnd != IntPtr.Zero
         && S.Look != IslandLook.SolidBlack && S.BlurAmount > 0;
 
+    /// <summary>Sem a lupa cada foto tira a ilha das gravações por um instante: só de vez em quando. Janela trocada atrás dela ainda pede uma na hora.</summary>
+    static TimeSpan GlassEvery => TimeSpan.FromMilliseconds(GlassCamera.Ready ? 500 : 3000);
+
     bool LiveGlass => CanCaptureGlass && _st == St.Expanded;
 
     // Ao reutilizar A, o desfoque de B pode ter terminado enquanto a captura rodava.
@@ -239,7 +262,16 @@ public sealed partial class IslandWindow
     internal static bool AllowLiveGlass(bool expandedAndVisible, bool quiet, bool paused)
         => expandedAndVisible && !quiet && !paused;
 
-    void SyncGlassTimer() => _glassLive.IsEnabled = AllowLiveGlass(LiveGlass, Game.QuietAnimations, Game.PauseServices);
+    /// <summary>As janelas da ilha que não podem entrar na foto do vidro.</summary>
+    internal IntPtr[] GlassSkips() => new[]
+    {
+        _hwnd, _shadowWin is { IsVisible: true } ? _shadowHwnd : IntPtr.Zero, _auraWin is { IsVisible: true } aura ? aura.Handle : IntPtr.Zero,
+        _dlMini is { IsVisible: true } mini ? mini.Handle : IntPtr.Zero, _miniStage is { IsVisible: true } orb ? orb.Handle : IntPtr.Zero,
+        _agMini is { IsVisible: true } agent ? agent.Handle : IntPtr.Zero, _dcMini is { IsVisible: true } call ? call.Handle : IntPtr.Zero
+    }.Where(h => h != IntPtr.Zero).ToArray();
+
+    internal bool GlassRuns => _glassLive.IsEnabled;
+    void SyncGlassTimer() => _glassLive.IsEnabled = S.LiveGlass && AllowLiveGlass(LiveGlass, Game.QuietAnimations, Game.PauseServices);
 
     /// <summary>Vidro que está atrás de um elemento: o da ilha ou o do painel de widgets; null fora da ilha.</summary>
     internal static Visual? GlassBehind(Visual el) =>

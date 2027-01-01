@@ -31,11 +31,11 @@ public static class MotionHost
     static bool _stepping;      // já dentro de um passo por quadro (ver OnRender)
     static bool _slow;          // relógio em modo lento (timer) em vez de CompositionTarget.Rendering
     static bool _render;        // há assinatura de Rendering ativa
-    static int _fast;           // consumidores que pedem todo quadro (MinInterval = 0)
     static System.Threading.Timer? _slowT;
     static System.Windows.Threading.Dispatcher? _ui;
     static int _tickQueued;     // um passo por tique: o dispatcher não acumula pedidos atrasados
-    static int _slowMs;         // intervalo do timer lento (ms)
+    static int _slowMs;         // intervalo do timer lento (ms); 0 = quem marca é o relógio fino
+    static readonly FineClock Fine = new(PostTick);
     static double _quality = 1;
     static double _nextAdapt;
     static readonly Action TickOnce = () => { _tickQueued = 0; OnRender(null, EventArgs.Empty); };   // sem closure nova a cada 33 ms
@@ -67,15 +67,37 @@ public static class MotionHost
         ? "nenhum"
         : string.Join(", ", Sinks.GroupBy(s => s.GetType().Name).Select(g => g.Count() == 1 ? g.Key : $"{g.Key}×{g.Count()}"));
     public static bool Running => _on;
+    /// <summary>O estado do relógio por dentro, para as ferramentas.</summary>
+    internal static string Inside => $"lento {_slow} timer {_slowMs} fila {_tickQueued} dentro {_stepping}";
     public static int RenderSubscriptions => _render ? 1 : 0;
 
+    /// <summary>Entra no relógio. Quem já está nele e mudou de ritmo chama de novo para valer na hora.</summary>
     public static void Attach(IFrameSink sink)
     {
-        if (sink == null || !Set.Add(sink)) return;
-        Sinks.Add(sink);
-        Acc.Remove(sink);
-        if (sink.MinInterval <= 0) _fast++;
+        if (sink == null) return;
+        if (Set.Add(sink))
+        {
+            Sinks.Add(sink);
+            Acc.Remove(sink);
+        }
         Kick();
+    }
+
+    /// <summary>
+    /// 60 quadros regulares, para um corpo que anda devagar. O timer comum oscila entre 16 e 31 ms e o vsync custa todos os quadros da tela:
+    /// quem pede este compasso (ou mais rápido) é marcado pelo <see cref="FineClock"/>.
+    /// </summary>
+    public const double Even = 1 / 60d;
+
+    /// <summary>
+    /// Quantos pedem todo quadro (MinInterval 0). Contado na hora: um consumidor pode mudar de ritmo depois de entrar, e a
+    /// conta guardada ficava errada, com o relógio preso no vsync sem ninguém rápido.
+    /// </summary>
+    static int Fast()
+    {
+        int n = 0;
+        foreach (var s in Sinks) if (s.MinInterval <= 0) n++;
+        return n;
     }
 
     static void Drop(IFrameSink s)
@@ -83,16 +105,13 @@ public static class MotionHost
         if (!Set.Remove(s)) return;
         Sinks.Remove(s);
         Acc.Remove(s);
-        if (s.MinInterval <= 0) _fast--;
     }
 
     public static void Detach(IFrameSink sink)
     {
         Drop(sink);
         if (_stepping || !_on) return;
-        if (Sinks.Count == 0) Stop();
-        else if ((_fast == 0) != _slow) Kick();
-        else if (_slow) ApplySlowPeriod();       // saiu o consumidor mais rápido: o timer desacelera
+        if (Sinks.Count == 0) Stop(); else Kick();
     }
 
     // Período do timer quando só há consumidores lentos: o menor MinInterval ativo, desacelerado pela
@@ -114,22 +133,26 @@ public static class MotionHost
     static void ApplySlowPeriod()
     {
         if (!_slow || _slowT == null) return;
-        int ms = Math.Max(16, (int)Math.Ceiling(SlowPeriodMs()));
+        double period = SlowPeriodMs();
+        int ms = period <= Even * 1000 + .01 && Fine.Start(period) ? 0 : Math.Max(16, (int)Math.Ceiling(period));
         if (ms == _slowMs) return;
         _slowMs = ms;
-        try { _slowT.Change(ms, ms); } catch { }
+        if (ms > 0) Fine.Stop();
+        try { _slowT.Change(ms > 0 ? ms : Timeout.Infinite, ms > 0 ? ms : Timeout.Infinite); } catch { }
     }
 
     static void StopDriver()
     {
         if (_render) { CompositionTarget.Rendering -= OnRender; _render = false; }
         try { _slowT?.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
+        Fine.Stop();
+        _slowMs = -1;
     }
 
     public static void Kick()
     {
         if (Paused || Sinks.Count == 0) return;
-        bool slow = _fast == 0;
+        bool slow = Fast() == 0;
         if (_on && _slow == slow)
         {
             if (slow) ApplySlowPeriod();
@@ -138,17 +161,20 @@ public static class MotionHost
         StopDriver();
         _on = true; _slow = slow;
         _last = Stopwatch.GetTimestamp();
+        _ui ??= System.Windows.Application.Current?.Dispatcher ?? System.Windows.Threading.Dispatcher.CurrentDispatcher;
+        _slowT ??= new System.Threading.Timer(_ => { if (!_render || Stopwatch.GetElapsedTime(Interlocked.Read(ref _last)).TotalMilliseconds >= LostMs * .8) PostTick(); }, null, Timeout.Infinite, Timeout.Infinite);
         if (slow)
         {
             // Com só consumidores lentos, o vsync (que acorda a UI na taxa do monitor) sai de cena.
             // Um timer de thread entrega o período sem o WM_TIMER coalescido; o passo continua no
             // dispatcher da UI, em prioridade Render.
-            _ui ??= System.Windows.Application.Current?.Dispatcher ?? System.Windows.Threading.Dispatcher.CurrentDispatcher;
-            _slowT ??= new System.Threading.Timer(_ => PostTick(), null, Timeout.Infinite, Timeout.Infinite);
-            _slowMs = Math.Max(16, (int)Math.Ceiling(SlowPeriodMs()));
-            _slowT.Change(_slowMs, _slowMs);
+            ApplySlowPeriod();
         }
-        else { CompositionTarget.Rendering += OnRender; _render = true; }
+        else
+        {
+            CompositionTarget.Rendering += OnRender; _render = true;
+            try { _slowT.Change(LostMs, LostMs); } catch { }
+        }
     }
 
     public static void Stop()
@@ -158,6 +184,12 @@ public static class MotionHost
         _on = false;
         _last = 0;
     }
+
+    /// <summary>
+    /// Às vezes o WPF aceita a assinatura de Rendering e só entrega o primeiro quadro uns 300 ms depois: o Mini Orb congelava quando o mouse
+    /// chegava, e o clique passava para o programa de trás. Passado este tempo sem quadro, o timer dá o passo, e o desenho volta a andar.
+    /// </summary>
+    const int LostMs = 50;
 
     static void PostTick()
     {
@@ -172,7 +204,7 @@ public static class MotionHost
     /// Agenda de um consumidor: devolve true quando é a hora de Step e entrega <paramref name="stepDt"/> com
     /// o tempo acumulado desde o passo anterior. Consumidor rápido (MinInterval 0) anda todo quadro.
     /// </summary>
-    internal static bool ShouldStep(ref double acc, double dt, double minInterval, double quality, out double stepDt)
+    internal static bool ShouldStep(ref double acc, double dt, double minInterval, double quality, out double stepDt, double early = 0.9)
     {
         if (minInterval <= 0)
         {
@@ -183,7 +215,8 @@ public static class MotionHost
         acc += dt;
         // Aceita o tique um pouco cedo (10%): o timer de 33 ms costuma chegar a 31–34 ms; sem a folga
         // um período exato de 1/30 perderia tiques alternados e cairia para 15 fps.
-        if (acc < period * 0.9) { stepDt = 0; return false; }
+        // No relógio lento quem marca o compasso é o próprio timer, que oscila mais (25 a 47 ms para 33): lá a folga é maior.
+        if (acc < period * early) { stepDt = 0; return false; }
         stepDt = acc;
         acc = 0;
         return true;
@@ -231,19 +264,14 @@ public static class MotionHost
             {
                 _nextAdapt = Now + 1.5;
                 double q = NextQuality(_quality, MotionStats.WorkPercentile(0.95),
-                    _slow ? 0 : MotionStats.Percentile(0.95), _slow, _fast);
-                if (Math.Abs(q - _quality) > 0.001)
-                {
-                    _quality = q;
-                    if (_slow) ApplySlowPeriod();
-                }
+                    _slow ? 0 : MotionStats.Percentile(0.95), _slow, Fast());
+                _quality = q;          // o período do timer se acerta no fim deste passo
             }
 
             // Custo do app por quadro (não o intervalo do vsync): é o número que compara máquinas, taxas de
             // atualização e versões. O intervalo diz quando o quadro chegou; este diz quanto trabalho houve.
             long work0 = Stopwatch.GetTimestamp();
             Buffer.AddRange(Sinks);
-            bool any = false;
             foreach (var s in Buffer)
             {
                 if (!Set.Contains(s)) continue;          // foi detachado no meio do quadro
@@ -252,19 +280,18 @@ public static class MotionHost
                 if (s.MinInterval > 0)
                 {
                     Acc.TryGetValue(s, out inner);
-                    if (!ShouldStep(ref inner, dt, s.MinInterval, _quality, out stepDt))
+                    if (!ShouldStep(ref inner, dt, s.MinInterval, _quality, out stepDt, _slow ? 0.7 : 0.9))
                     {
                         Acc[s] = inner;
-                        any = true;                      // continua vivo; só não é a hora dele
-                        continue;
+                        continue;                        // continua vivo; só não é a hora dele
                     }
                     Acc.Remove(s);
                 }
-                if (s.Step(stepDt)) any = true;
-                else Drop(s);
+                if (!s.Step(stepDt)) Drop(s);
             }
-            if (!any || Sinks.Count == 0) Stop();
-            else if ((_fast == 0) != _slow) Kick();      // o último consumidor rápido saiu (ou entrou um): troca de relógio
+            // Quem terminou já saiu da lista. Quem entrou durante o último passo dos outros ainda precisa do relógio,
+            // e quem mudou de ritmo no passo troca o relógio ou o período aqui.
+            if (Sinks.Count == 0) Stop(); else Kick();
             MotionStats.SampleWork((Stopwatch.GetTimestamp() - work0) / (double)Stopwatch.Frequency);
         }
         finally

@@ -81,10 +81,10 @@ public sealed class UpdateService
                 new GithubSource(RepoUrl, Token(), false),
                 new UpdateOptions { AllowVersionDowngrade = true });
             IsInstalled = _mgr.IsInstalled;
-            if (!IsInstalled) { SetStatus("Modo desenvolvimento (sem instalação Velopack) — atualizações só na versão instalada."); return; }
+            if (!IsInstalled) { SetStatus(NotInstalledText); return; }
             if (_mgr.UpdatePendingRestart is { } p) SetStatus($"Atualização {p.Version} baixada: será aplicada ao reiniciar o app.");
         }
-        catch (Exception e) { Log.Write("update init: " + e.Message); SetStatus("Velopack não inicializou: " + e.Message); return; }
+        catch (Exception e) { Log.Write("update init: " + e.Message); SetStatus("Não foi possível preparar as atualizações."); return; }
 
         _t.Tick += OnTick;
         ApplyInterval();
@@ -144,7 +144,7 @@ public sealed class UpdateService
     {
         if (_stopped || _busy) return;
         if (!manual && !Settings.Current.UpdateCheckEnabled) return;
-        if (_mgr is not { IsInstalled: true } mgr) { if (manual) SetStatus("Modo desenvolvimento (sem instalação Velopack) — nada a atualizar."); return; }
+        if (_mgr is not { IsInstalled: true } mgr) { if (manual) SetStatus(NotInstalledText); return; }
 
         _busy = true;
         if (manual) SetStatus("Verificando…");
@@ -175,18 +175,14 @@ public sealed class UpdateService
             }
 
             // Antes de baixar: um pacote sem o selo de quem publica nem chega à pasta de onde o Velopack aplica.
-            UpdateSeal.Package? seal = null;
-            if (UpdateKeys.All.Length > 0)
+            var full = info.TargetFullRelease;
+            var seal = await SealAsync(tag);
+            if (seal == null || seal.FileName != full.FileName || !string.Equals(seal.Sha256, full.SHA256, StringComparison.OrdinalIgnoreCase))
             {
-                var full = info.TargetFullRelease;
-                seal = await SealAsync(tag);
-                if (seal == null || seal.FileName != full.FileName || !string.Equals(seal.Sha256, full.SHA256, StringComparison.OrdinalIgnoreCase))
-                {
-                    Log.Write($"update: a {tag} não tem um selo válido");
-                    Available = false; _pending = null;
-                    SetStatus($"A versão {tag} não tem a assinatura do TzOrbity e não foi baixada.");
-                    return;
-                }
+                Log.Write($"update: a {tag} não tem um selo válido");
+                Available = false; _pending = null;
+                SetStatus($"A versão {tag} não tem a assinatura do TzOrbity e não foi baixada. Se isso continuar, baixe o instalador em github.com/th-alves/TzOrbity.");
+                return;
             }
 
             Available = true; _pending = null; LatestTag = tag;       // só fica pronta para aplicar depois de baixar
@@ -236,7 +232,7 @@ public sealed class UpdateService
         using var answer = await http.GetAsync($"{RepoUrl}/releases/download/v{version}/{UpdateSeal.FileName}");
         if (answer.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
         string json = await answer.EnsureSuccessStatusCode().Content.ReadAsStringAsync();
-        var seal = UpdateSeal.Open(json, UpdateKeys.All, PackId, version);
+        var seal = UpdateSeal.Open(json, UpdateKeys.For(version), PackId, version);
         // Junto do pacote, para a próxima abertura conferir sem internet (UpdateSeal.Clean).
         if (seal != null && VelopackLocator.Current.PackagesDir is { Length: > 0 } dir) AtomicFile.Write(Path.Combine(dir, UpdateSeal.FileName), System.Text.Encoding.UTF8.GetBytes(json));
         return seal;
@@ -254,6 +250,12 @@ public sealed class UpdateService
         throw new InvalidDataException("o pacote baixado não é o do selo");
     }
 
+#if DEBUG
+    const string NotInstalledText = "Modo desenvolvimento (sem instalação Velopack): atualizações só na versão instalada.";
+#else
+    const string NotInstalledText = "Esta cópia não se atualiza sozinha.";
+#endif
+
     void SetStatus(string s) { Status = s; if (!_stopped) Changed?.Invoke(); }
 
     /// <summary>Botão "Atualizar agora": encerra o app e deixa o Velopack aplicar e reabrir.</summary>
@@ -267,7 +269,7 @@ public sealed class UpdateService
             // Um download em curso termina primeiro: fechar o app no meio dele não aplicaria nada.
             while (_busy && !_stopped) await Task.Delay(300);
             if (_pending == null && !_stopped) await CheckAsync(true);
-            if (_pending == null || _stopped) return;
+            if (_pending == null || _stopped || !IslandWindow.MayLeave()) return;
             Hub.Notify("Atualização", $"Aplicando {LatestTag}…", "O TzOrbity vai reiniciar sozinho.", false, bypassDnd: true);
             if (Application.Current is App app) app.RestartForUpdate = true;
             Application.Current.Shutdown();
@@ -288,11 +290,23 @@ public sealed class UpdateService
     /// </summary>
     public async Task RollbackAsync()
     {
-        if (_mgr is not { IsInstalled: true }) { SetStatus("Modo desenvolvimento (sem instalação Velopack) — não há versão para onde voltar."); return; }
+        if (_mgr is not { IsInstalled: true }) { SetStatus(NotInstalledText); return; }
         var target = RollbackVersion;
         if (target == null) { SetStatus("Não há versão anterior registrada para voltar."); return; }
-        if (_busy) return;
+        if (_installing) return;
+        _installing = true;
+        try
+        {
+            // Uma busca em curso termina primeiro: antes, o pedido já confirmado se perdia sem dizer nada.
+            if (_busy) SetStatus("Terminando a verificação para voltar de versão…");
+            while (_busy && !_stopped) await Task.Delay(300);
+            if (!_stopped && IslandWindow.MayLeave()) await RollbackAsync(target);
+        }
+        finally { _installing = false; }
+    }
 
+    async Task RollbackAsync(string target)
+    {
         _busy = true;
         string? partial = null;
         try
@@ -310,6 +324,13 @@ public sealed class UpdateService
             var url = UpdatePlan.PackageUrl(RepoUrl, PackId, target);
             SetStatus($"Baixando a versão {target}…");
 
+            // Primeiro o que aquele Release diz do pacote: o download para no tamanho publicado.
+            UpdatePlan.Asset published;
+            using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(1), MaxResponseContentBufferSize = 4 << 20 })
+                if (!UpdatePlan.TryPickFullAsset(await http.GetStringAsync(UpdatePlan.FeedUrl(RepoUrl, Channel, target)), PackId, target, out published))
+                    throw new InvalidDataException("o Release daquela versão não publica o pacote cheio");
+            long most = published.Size > 0 ? published.Size : 1L << 30;
+
             using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(20) })
             using (var src = await http.GetStreamAsync(url))
             using (var dst = File.Create(partial))
@@ -320,6 +341,7 @@ public sealed class UpdateService
                 {
                     await dst.WriteAsync(buffer.AsMemory(0, (int)read));
                     total += read;
+                    if (total > most) throw new InvalidDataException($"o pacote passa de {most} bytes");
                     if (total / (10L << 20) != lastMb) { lastMb = total / (10L << 20); SetStatus($"Baixando a versão {target}… {lastMb * 10} MB"); }
                 }
             }
@@ -334,17 +356,11 @@ public sealed class UpdateService
             // Integridade: o arquivo tem de ser exatamente o que aquele Release publica. Este pacote é aplicado
             // sobre a instalação; confiar só no TLS deixaria um proxy com CA própria reescrever o que chega.
             SetStatus($"Conferindo a versão {target}…");
-            using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(1) })
-            {
-                var feed = await http.GetStringAsync(UpdatePlan.FeedUrl(RepoUrl, Channel, target));
-                if (!UpdatePlan.TryPickFullAsset(feed, PackId, target, out var published))
-                    throw new InvalidDataException("o Release daquela versão não publica o pacote cheio");
-                if (published.Size > 0 && asset.Size != published.Size)
-                    throw new InvalidDataException($"o pacote tem {asset.Size} bytes, o Release diz {published.Size}");
-                if (!UpdatePlan.Matches(published, asset.SHA256, asset.SHA1))
-                    throw new InvalidDataException("o checksum do pacote não bate com o do Release");
-            }
-            if (UpdateKeys.All.Length > 0 && UpdateSeal.Needed(target, UpdateKeys.LastWithout)
+            if (published.Size > 0 && asset.Size != published.Size)
+                throw new InvalidDataException($"o pacote tem {asset.Size} bytes, o Release diz {published.Size}");
+            if (!UpdatePlan.Matches(published, asset.SHA256, asset.SHA1))
+                throw new InvalidDataException("o checksum do pacote não bate com o do Release");
+            if (UpdateSeal.Needed(target, UpdateKeys.LastWithout)
                 && (await SealAsync(target) is not { } seal || !string.Equals(seal.Sha256, asset.SHA256, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidDataException("aquela versão não tem a assinatura do TzOrbity");
 

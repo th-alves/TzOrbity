@@ -609,22 +609,6 @@ public static class Shot
         return path;
     }
 
-    /// <summary>Recorta em pixels do arquivo e amplia com vizinho mais próximo (para enxergar o AA, não borrar).</summary>
-    public static string ZoomCrop(string src, string dst, System.Windows.Int32Rect rect, int factor)
-    {
-        using var img = new System.Drawing.Bitmap(src);
-        var area = new System.Drawing.Rectangle(rect.X, rect.Y, Math.Max(1, rect.Width), Math.Max(1, rect.Height));
-        using var big = new System.Drawing.Bitmap(area.Width * factor, area.Height * factor);
-        using (var g = System.Drawing.Graphics.FromImage(big))
-        {
-            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
-            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
-            g.DrawImage(img, new System.Drawing.Rectangle(0, 0, big.Width, big.Height), area, System.Drawing.GraphicsUnit.Pixel);
-        }
-        big.Save(dst, System.Drawing.Imaging.ImageFormat.Png);
-        return dst;
-    }
-
     /// <summary>
     /// Captura a TELA em volta da janela (não o HWND): é a única forma de ver o que a região da janela realmente
     /// mostra — o PrintWindow desenha a janela inteira, inclusive a parte que a região recortou.
@@ -647,6 +631,7 @@ public static class Shot
     /// <summary>Recorte da tela em pixels físicos.</summary>
     public static string CaptureRect(System.Drawing.Rectangle rect, string dir, string name)
     {
+        // O GDI+ apaga todo pixel que for exatamente #0D0B0C: pontos soltos numa sombra escura são da foto, não da tela.
         using var bmp = new System.Drawing.Bitmap(rect.Width, rect.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         using (var g = System.Drawing.Graphics.FromImage(bmp))
             g.CopyFromScreen(rect.Left, rect.Top, 0, 0, rect.Size);
@@ -825,34 +810,52 @@ public static class Shot
             }
         }
 
-        var blocks = FocusPage.BuildBlocks(out var water, _ => { });
+        var blocks = FocusPage.BuildBlocks(out var bars, _ => { });
         blocks.Width = 364; blocks.Height = 112; blocks.VerticalAlignment = VerticalAlignment.Top;
         blocks.Margin = new Thickness(0, 6, 0, 0);
         stage.Children.Add(blocks);
         stage.UpdateLayout();
+        void Run(string name, double[] times)
+        {
+            double now = 0;
+            foreach (double t in times)
+            {
+                for (; now < t - 1e-9; now += 1 / 120d) bars.Step(1 / 120d);
+                Take(string.Create(CultureInfo.InvariantCulture, $"{name} {t:0.00} s"), false);
+            }
+        }
         try
         {
-            double[] flood = { .1, .25, .45, .7, 1.0, 1.6 };
-            water.Set(0, 1, false, false, false);
-            water.Set(6, 1, false, false, true); Frames("escolher 30", water.Tank, water, flood, true);
-            water.Tank.Settle();
-            water.Set(12, 1, false, false, true); Frames("30 para 60", water.Tank, water, flood);
-            water.Tank.Settle();
-            water.Set(4, 1, false, false, true); Frames("60 para 20", water.Tank, water, flood);
-            water.Tank.Settle();
-            water.Set(8, 1, false, false, true); water.Tank.Settle();
-            water.Set(8, .04, true, true, true); Frames("iniciar", water.Tank, water, flood);
-            foreach (double level in new[] { .12, .3, .5, .7, .88, .97 })
+            double[] sweep = { .1, .25, .45, .7, 1.0, 1.8 };
+            bars.Set(0, 1, false, false, false);
+            bars.Set(6, 1, false, false, true); Run("escolher 30", sweep);
+            bars.Set(12, 1, false, false, true); Run("30 para 60", sweep);
+            bars.Set(4, 1, false, false, true); Run("60 para 20", sweep);
+            bars.Set(8, 1, false, false, true); Run("20 para 40", new[] { 2.0 });
+            bars.Set(8, .01, true, true, true); Run("iniciar", sweep);
+            foreach (double level in new[] { .04, .12, .3, .5, .7, .97 })
             {
-                water.Set(8, level, true, true, true);
-                water.Tank.Settle();
-                Frames($"correndo {level * 100:0}%", water.Tank, water, new[] { 1.3 * level * 6 });
+                bars.Set(8, level, true, true, true);
+                Run($"correndo {level * 100:0}%", new[] { 2.5 });
             }
-            water.Set(8, .5, true, true, true); water.Tank.Settle();
-            water.Set(8, .5, true, false, true); Frames("pausar", water.Tank, water, new[] { .05, .3, .6, .9, 1.2, 2.5 });
-            water.Set(8, 1, false, false, true); Frames("zerar", water.Tank, water, flood);
+            bars.Set(8, .8, true, true, true); Run("onda leve", new[] { 2.5 });
+            for (int i = 1; i <= 5; i++) { bars.Drift(.6); bars.InvalidateVisual(); Take($"onda leve +{i * .6:0.0} s", false); }
+            bars.Set(8, .5, true, false, true); Run("pausar", new[] { 1.0 });
+            bars.Set(8, 1, false, false, true); Run("zerar", sweep);
+            bars.Hover(10); Run("mouse no 55", new[] { .1, .25, .9 });
+            bars.Hover(3); Run("mouse no 20", new[] { .1, .25, .9 });
+            bars.Hover(-1); Run("mouse saiu", new[] { .3, 1.2 });
+            double[] tap = { 0, .02, .05, .1, .2, .5 };
+            bars.Hover(10); Run("sobre 55", new[] { .9 }); bars.Set(11, 1, false, false, true); Run("clique no 55", tap); Run("55", new[] { 3.0 });
+            bars.Hover(3); Run("sobre 20", new[] { .9 }); bars.Set(4, 1, false, false, true); Run("clique no 20", tap); Run("20", new[] { 3.0 });
+            bars.Hover(-1);
+            bars.Set(1, 1, false, false, true); Run("uma barra", new[] { 3.0 });
+            bars.Set(1, .01, true, true, true); Run("uma: iniciar", new[] { .1, .3, .6, 2.5 });
+            bars.Set(1, .4, true, true, true); Run("uma: 40%", new[] { 3.0 });
+            for (int i = 1; i <= 6; i++) { bars.Drift(.6); bars.InvalidateVisual(); Take($"uma: onda +{i * .6:0.0} s", false); }
+            bars.Set(1, 1, true, true, true); Run("uma: completar", new[] { .2, .5, .8, 1.2 });
         }
-        finally { water.Set(0, 1, false, false, false); }
+        finally { bars.Set(0, 1, false, false, false); }
 
         stage.Children.Remove(blocks);
         var cup = new WaterSurface { Width = 112, Height = 112, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 6, 0, 0) };

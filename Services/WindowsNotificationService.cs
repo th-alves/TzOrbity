@@ -44,6 +44,9 @@ internal sealed class WindowsNoticeSource
     /// <summary>O ícone do aplicativo que avisou.</summary>
     public Func<string, Func<byte[]?>?, Task<ImageSource?>> Icon { get; init; } = AppLogo.For;
 
+    /// <summary>A chave da mensagem do WhatsApp, pelo número do aviso.</summary>
+    public Func<uint, Task<string>> Key { get; init; } = ToastPhoto.KeyAsync;
+
     /// <summary>A foto de quem escreveu no WhatsApp, pelo número do aviso.</summary>
     public Func<uint, Task<ImageSource?>> Photo { get; init; } = ToastPhoto.LoadAsync;
 
@@ -87,6 +90,8 @@ public sealed class WindowsNotificationService
     public bool Muted { get; private set; }
     internal WindowsNoticeSource Source { get; init; } = new();
     readonly HashSet<uint> _seen = new();
+    /// <summary>O que já foi mostrado e até quando não se repete. Não é zerado com a leitura: o reenvio pode vir depois.</summary>
+    readonly Dictionary<string, DateTime> _shown = new();
     readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(1500) };
     /// <summary>Com os avisos do Windows desligados, só vale olhar de vez em quando se voltaram (30 s).</summary>
     const int MutedTicks = 20;
@@ -218,9 +223,14 @@ public sealed class WindowsNotificationService
                 ids.Add(n.Id);
                 if (!_initialized || _seen.Contains(n.Id)) { _seen.Add(n.Id); continue; }
                 var (appId, app, texts) = n.Open();
+                WindowsBanners.Seen(appId);
                 string title = texts.Count > 0 ? texts[0] : app;
                 string body = texts.Count > 1 ? string.Join(" ", texts.Skip(1)) : "";
                 string reply = Settings.Current.ReplyWhatsApp ? WhatsApp.Chat(appId, title) : "";
+                // O WhatsApp reenvia a mesma mensagem com outro número (a cada conversa ele troca o aviso): o número não basta.
+                string key = appId.StartsWith("5319275A.WhatsAppDesktop", StringComparison.Ordinal) ? await Source.Key(n.Id).WaitAsync(_cycle!.Token) : "";
+                if (generation != _generation) return;
+                if (Repeats(_shown, $"{appId}\n{title}\n{body}\n{key}", key.Length > 0, DateTime.UtcNow)) { _seen.Add(n.Id); continue; }
                 (title, body) = PreviewText(app, title, body, Settings.Current.NotificationPreview);
                 // Marca antes da publicação: mesmo que um assinante falhe, a página já pode ter recebido o item.
                 // O ícone costuma chegar em milésimos: vale esperar um instante para o balão já nascer com ele e com a cor dele.
@@ -232,7 +242,7 @@ public sealed class WindowsNotificationService
                 }
                 // Com o conteúdo oculto, a foto diria de quem é a mensagem.
                 var photo = reply.Length > 0 && Settings.Current.NotificationPreview ? Source.Photo(n.Id) : null;
-                PublishOnce(_seen, n.Id, () => Hub.Notify(app, title, body, reply: reply, photo: photo, icon: icon));
+                PublishOnce(_seen, n.Id, () => Hub.Notify(app, title, body, reply: reply, photo: photo, icon: icon, appId: appId));
                 if (generation != _generation) return;
             }
             // Marcado como visto: sem isso, o mesmo aviso falharia de novo a cada volta.
@@ -241,6 +251,19 @@ public sealed class WindowsNotificationService
         if (generation != _generation) return;
         _seen.IntersectWith(ids);
         _initialized = true;
+    }
+
+    /// <summary>
+    /// Com a chave da mensagem a repetição é certa, e vale o dia todo. Sem ela, só o mesmo texto do mesmo remetente em
+    /// sequência (um minuto) conta: mais tarde, "ok" de novo é outra mensagem.
+    /// </summary>
+    internal static bool Repeats(Dictionary<string, DateTime> shown, string what, bool exact, DateTime now)
+    {
+        if (shown.TryGetValue(what, out var until) && now < until) return true;
+        if (shown.Count >= 500)
+            foreach (var old in shown.OrderBy(p => p.Value).Take(100).Select(p => p.Key).ToList()) shown.Remove(old);
+        shown[what] = now + (exact ? TimeSpan.FromHours(24) : TimeSpan.FromMinutes(1));
+        return false;
     }
 
     internal static void PublishOnce(HashSet<uint> seen, uint id, Action publish)

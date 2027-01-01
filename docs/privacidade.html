@@ -26,21 +26,23 @@ th{color:var(--mut);font-weight:600}
 <main>
 <a class="back" href="./">← TzOrbity</a>
 <h1>Política de privacidade do TzOrbity</h1>
-<p class="date">Atualizada em 25 de dezembro de 2026. Vale para o TzOrbity da Microsoft Store e do GitHub.</p>
+<p class="date">Atualizada em 2 de janeiro de 2027. Vale para o TzOrbity da Microsoft Store e do GitHub.</p>
 
 <p>O TzOrbity funciona no seu computador. Ele não tem conta, anúncios nem telemetria, e a ByTygaZ, que publica o app, não recebe os seus dados. Alguns recursos consultam serviços de outras empresas; esta página diz quais são, o que cada um recebe e como desligar.</p>
 
 <h2>O que o app acessa no computador</h2>
 <ul>
-<li><b>Microfone:</b> só quando você chama o Orb, ou o tempo todo se você ligar "Escutar sempre", que vem desligado. Depois de responder a um pedido falado, ele ouve por mais alguns segundos, com "Ouvindo…" na tela; dá para desligar em Configurações, "E aí, Orb". Os comandos prontos são reconhecidos pelo Windows no próprio computador. O app não grava áudio em disco.</li>
-<li><b>Sua voz (opcional):</b> se você ensinar o "E aí, Orb", o app guarda medidas de como você fala essa frase, para reconhecer o chamado. Não é uma gravação, fica cifrada neste computador, não entra no backup e não é enviada a ninguém. O botão "Esquecer", em Configurações, "E aí, Orb", apaga.</li>
+<li><b>Microfone:</b> só quando você chama o Orb, ou o tempo todo se você ligar "Escutar sempre", que vem desligado. Depois de responder a um pedido falado, ele ouve por mais alguns segundos, com "Ouvindo…" na tela; dá para desligar em Configurações, "Orb". Os comandos prontos são reconhecidos pelo Windows no próprio computador. O app não grava áudio em disco.</li>
+<li><b>Fala livre (opcional):</b> vem desligada. Se você ligar em Configurações, "Orb", o áudio dos pedidos que você fala para o Orb é enviado à Microsoft, pelo reconhecimento de voz do Edge, e volta em texto. Isso acontece depois do chamado, "Orb" ou "E aí, Orb" (ou de algo parecido), do atalho ou do microfone da ilha, e nos segundos em que ele mostra "Ouvindo…" depois de responder. Esperar o chamado não envia nada. O app não grava o áudio em disco. O que a Microsoft faz com ele segue a <a href="https://privacy.microsoft.com/pt-br/privacystatement">política de privacidade dela</a>.</li>
+<li><b>Sua voz (opcional):</b> se você ensinar o "E aí, Orb", o app guarda medidas de como você fala essa frase, para reconhecer o chamado. Não é uma gravação, fica cifrada neste computador, não entra no backup e não é enviada a ninguém. O botão "Esquecer", em Configurações, "Orb", apaga.</li>
 <li><b>Câmera:</b> só enquanto o Espelho está ligado. A imagem aparece na ilha e não é gravada nem enviada.</li>
 <li><b>Notificações do Windows:</b> o app mostra o nome do programa, o título e o texto, que ficam na memória e somem ao fechar. Na versão da Microsoft Store, só depois que você permitir. Na versão do GitHub, a partir da 4.9.0, isso já vem ligado. Para desligar, vá em Configurações, Notificações, "Receber avisos do Windows".</li>
 <li><b>Respostas do WhatsApp:</b> quando chega um aviso de mensagem, a ilha pode perguntar se você quer responder. O que você escreve e não envia fica só na memória, até fechar o app. O Orb que aparece ao lado reage ao texto no próprio computador, sem guardar nem enviar nada. Dá para desligar em Configurações, Notificações.</li>
 <li><b>Área de transferência:</b> o histórico fica na memória e some ao fechar. Só os itens que você fixa vão para o disco, cifrados pelo Windows. Conteúdo marcado como privado por gerenciadores de senha é ignorado.</li>
-<li><b>Música e vídeo:</b> título, artista, álbum e capa do que está tocando. Se for no navegador, o app também lê o endereço da página, na barra de endereço ou no arquivo de sessão do navegador, para achar a miniatura do vídeo.</li>
-<li><b>Sistema:</b> programas instalados e abertos, bateria, rede, Bluetooth, volume e brilho, para mostrar e controlar o que você pede.</li>
-<li><b>Agentes de IA:</b> se a seção estiver ligada, o app lê as sessões do Claude Code e consulta o Ollama e o LM Studio neste computador, para mostrar o andamento.</li>
+<li><b>Música e vídeo:</b> título, artista, álbum e capa do que está tocando. Se for no navegador, o app também lê o endereço da página, na barra de endereço ou no arquivo de sessão do navegador, para achar a miniatura do vídeo. Quando o navegador toca sem avisar o Windows, o app percebe que sai som dele e lê o título da janela, para mostrar o nome do vídeo. As barrinhas que se mexem com o som usam o áudio do programa na memória, só enquanto toca: ele não é gravado nem enviado. Numa janela anônima que se identifica no título, o nome do vídeo não é usado. O Opera não identifica as dele, então o nome do vídeo pode aparecer na ilha e, com "Capas de vídeo" ligada, ir na busca da miniatura.</li>
+<li><b>Sistema:</b> programas instalados e abertos, bateria, rede, Bluetooth, volume, brilho, frequência das telas e papel de parede, para mostrar e controlar o que você pede.</li>
+<li><b>Agentes de IA:</b> se a seção estiver ligada, o app lê as sessões do Claude Code e do Codex, e o registro do aplicativo do Codex quando a tarefa roda na nuvem, e consulta o Ollama e o LM Studio neste computador, para mostrar o andamento.</li>
+<li><b>Aprovar pela ilha (opcional):</b> vem desligado. Se você ligar em Configurações, Integrações, o Claude Code, o Codex ou o OpenCode manda para a ilha o que quer fazer (o comando, o arquivo e o texto da mudança) quando pede a sua permissão. Isso aparece na ilha, fica só na memória até você responder e não sai do computador; o registro do app guarda só se foi permitido ou recusado. Nada é permitido sem o seu clique. Para isso, o app grava uma ligação nos ajustes do agente, que sai quando você desliga a opção ou desinstala a versão do GitHub.</li>
 <li><b>Pasta de downloads:</b> nomes e tamanhos dos arquivos, para mostrar o progresso. Para saber a porcentagem, o app lê no registro de downloads do navegador o tamanho final do arquivo que está baixando. Não guarda nem envia isso.</li>
 </ul>
 
@@ -53,10 +55,13 @@ th{color:var(--mut);font-weight:600}
 <tbody>
 <tr><td>Open-Meteo (clima)</td><td>O nome da cidade que você digita e as coordenadas dela. O app não usa a sua localização.</td><td>Não permita, ou desligue "Clima".</td></tr>
 <tr><td>LRCLIB (letras)</td><td>Título, artista, álbum e duração da música.</td><td>Não permita, ou desligue "Letras".</td></tr>
+<tr><td>LRCMux (letras)</td><td>Título, artista e duração da música.</td><td>Não permita, ou desligue "Mais letras". Para quem já usava o app, vem desligado.</td></tr>
 <tr><td>YouTube e outros sites de vídeo</td><td>O YouTube recebe o título do que toca no navegador, para achar a miniatura. Os outros recebem o pedido da página do vídeo. Vai sem os seus cookies.</td><td>Não permita, ou desligue "Capas de vídeo".</td></tr>
+<tr><td>Microsoft (fala livre do Orb)</td><td>O áudio de um pedido falado, para virar texto.</td><td>Vem desligada. Configurações, "Orb", Fala livre.</td></tr>
 <tr><td>GitHub (atualizações)</td><td>O pedido da versão mais recente. Não acontece na versão da Microsoft Store.</td><td>Desligue a verificação automática.</td></tr>
 <tr><td>Calendários e endereços que você cadastrar</td><td>O pedido de leitura ao endereço que você informou.</td><td>Remova o endereço.</td></tr>
 <tr><td>WhatsApp (quando você pede ou responde uma mensagem)</td><td>O texto da mensagem e o nome da pessoa, ou o número, se você cadastrou um. O app escreve o nome na busca do WhatsApp do computador, lê só os nomes que ela mostra, sem guardar essa lista, e envia a mensagem que você pediu. Ele não lê as suas conversas; das mensagens que chegam, vê só o aviso do Windows. Se o aviso traz a foto de quem escreveu, o app a baixa do servidor do WhatsApp, sem cookies, e a guarda só na memória.</td><td>Não use a mensagem do Orb e desligue "Responder pela ilha".</td></tr>
+<tr><td>Discord (só se você conectar)</td><td>Esta não é uma integração oficial do Discord com o TzOrbity, e pode parar de funcionar se ele mudar. O StreamKit, uma ferramenta do próprio Discord, recebe o código da autorização que você aceita no Discord e devolve uma chave. As fotos de quem está na chamada são pedidas ao Discord. O resto é uma conversa entre os programas, dentro do computador: a sala, quem está nela e quem fala. O som da chamada não é ouvido nem gravado: o app lê só o medidor de volume do Windows, um número. Em chamadas de conversa privada, o Discord manda junto as últimas mensagens dela; o app as descarta sem guardar nem mostrar.</td><td>Vem desconectado. Para sair, Configurações, Integrações, Desconectar. No Discord, a permissão aparece em Aplicativos autorizados, como StreamKit.</td></tr>
 <tr><td>IA do Orb (opcional)</td><td>Veja a seção seguinte.</td><td>Vem desligada.</td></tr>
 </tbody></table></div>
 
@@ -69,10 +74,10 @@ th{color:var(--mut);font-weight:600}
 <li>A chave fica cifrada no computador e só é enviada ao serviço para o qual você a criou.</li>
 </ul>
 <p>O Google informa que usa o conteúdo do plano grátis do Gemini para melhorar os produtos dele. Leia a política do serviço antes de escolher: <a href="https://groq.com/privacy-policy">Groq</a> e <a href="https://policies.google.com/privacy">Google</a>.</p>
-<p>Você pode remover a chave ou voltar para "Nenhuma" a qualquer momento, em Configurações, "E aí, Orb". As respostas são geradas por IA e podem estar erradas. Se alguma for ofensiva ou imprópria, avise pela bandeira ao lado da resposta (a partir da versão 4.8.1) ou pelo contato no fim desta página.</p>
+<p>Você pode remover a chave ou voltar para "Nenhuma" a qualquer momento, em Configurações, "Orb". As respostas são geradas por IA e podem estar erradas. Se alguma for ofensiva ou imprópria, avise pela bandeira ao lado da resposta (a partir da versão 4.8.1) ou pelo contato no fim desta página.</p>
 
 <h2>O que fica guardado, e por quanto tempo</h2>
-<p>Notas, tarefas, agenda, contatos (os nomes para quem você escreveu pelo app e os números que você cadastrar), bandeja, e os históricos de água e de foco ficam numa pasta do seu perfil do Windows até você apagar. Desde a versão 4.14.0 eles são cifrados pelo Windows, com a sua conta: quem copiar a pasta ou levar o disco não os lê sem a sua conta (por isso, use uma senha no Windows). Um programa que rode na sua própria conta do Windows, porém, consegue lê-los. Os ajustes, as letras já buscadas e os registros de erro não são cifrados, exceto os links de calendário. Os itens fixados da área de transferência, a chave da IA e as medidas da sua voz também são cifrados pelo Windows.</p>
+<p>Notas, tarefas, agenda, contatos (os nomes para quem você escreveu pelo app e os números que você cadastrar), bandeja, e os históricos de água e de foco ficam numa pasta do seu perfil do Windows até você apagar. Desde a versão 4.14.0 eles são cifrados pelo Windows, com a sua conta: quem copiar a pasta ou levar o disco não os lê sem a sua conta (por isso, use uma senha no Windows). Um programa que rode na sua própria conta do Windows, porém, consegue lê-los. Os ajustes, as letras já buscadas e os registros de erro não são cifrados, exceto os links de calendário. Os itens fixados da área de transferência, a chave da IA, a chave do Discord e as medidas da sua voz também são cifrados pelo Windows.</p>
 <p>O backup automático guarda as 7 cópias mais recentes no mesmo computador e pode ser desligado. Dentro delas, desde a versão 4.14.0, o que você escreve e fixa vai cifrado com a sua conta do Windows; os ajustes não, exceto os links de calendário.</p>
 
 <h2>Como ver, levar e apagar os seus dados</h2>
@@ -80,7 +85,7 @@ th{color:var(--mut);font-weight:600}
 <ul>
 <li><b>Abrir pasta</b> mostra todos os arquivos.</li>
 <li><b>Exportar</b> cria uma cópia para guardar. Para levar a outro computador, use o backup com senha (desde a versão 4.14.0), que abre em qualquer PC só com a senha (sem a senha, nem nós conseguimos abrir), ou o portátil, que abre sem senha e por isso deve ficar em lugar seguro. O backup local só abre nesta conta do Windows.</li>
-<li><b>Excluir dados e backups</b> apaga o que você guardou no app, a chave da IA, as medidas da sua voz e os registros. Os ajustes ficam. Para apagá-los também, feche o app e exclua a pasta.</li>
+<li><b>Excluir dados e backups</b> apaga o que você guardou no app, a chave da IA, a chave do Discord, as medidas da sua voz e os registros. Os ajustes ficam. Para apagá-los também, feche o app e exclua a pasta.</li>
 </ul>
 <p>Como a ByTygaZ não recebe esses dados, não tem como consultá-los, corrigi-los ou apagá-los por você. Para o que foi enviado a um serviço da tabela, o pedido é feito a ele.</p>
 

@@ -277,78 +277,6 @@ public sealed class Waveform : FrameworkElement
     }
 }
 
-/// <summary>Gota d'água desenhada em vetor; enche de baixo para cima e "pula" ao encher.</summary>
-public sealed class DropGlyph : FrameworkElement
-{
-    static readonly Geometry Shape = Build();
-    readonly Spring _fill = new(0), _pop = new(1);
-    readonly MotionLoop _loop;
-    public Brush Tint { get; set; } = K.Sky;
-    public Action? Clicked { get; set; }
-    /// <summary>Escala do desenho da gota (0 = automática pelo tamanho do elemento). A área de clique é sempre o elemento inteiro.</summary>
-    public double VisualScale { get; set; }
-
-    /// <summary>Largura real do TRAÇO (a geometria vai de 1,2 a 10,8 no espaço local, mais a espessura do traço).
-    /// Quem posiciona a fileira precisa disto: a célula é maior que o desenho.</summary>
-    public double InkWidth => 9.6 * (VisualScale > 0 ? VisualScale : 1) + 1.25;
-
-    public DropGlyph()
-    {
-        Width = 17; Height = 23; Cursor = Cursors.Hand;
-        _loop = new MotionLoop(InvalidateVisual);
-        _loop.Add(_fill); _loop.Add(_pop);
-    }
-
-    static Geometry Build()
-    {
-        var g = new StreamGeometry();
-        using (var c = g.Open())
-        {
-            c.BeginFigure(new Point(6, 0.8), true, true);
-            c.BezierTo(new Point(3.4, 4.4), new Point(1.2, 7.4), new Point(1.2, 10.2), true, false);
-            c.ArcTo(new Point(10.8, 10.2), new Size(4.8, 4.8), 0, false, SweepDirection.Counterclockwise, true, false);
-            c.BezierTo(new Point(10.8, 7.4), new Point(8.6, 4.4), new Point(6, 0.8), true, false);
-        }
-        g.Freeze();
-        return g;
-    }
-
-    public void SetFilled(bool filled, bool animate, double delay = 0)
-    {
-        double target = filled ? 1 : 0;
-        if (!animate) { _fill.Snap(target); InvalidateVisual(); return; }
-        if (Math.Abs(_fill.Target - target) < 0.01) return;
-        _fill.To(target, delay, 190, 17);
-        if (filled) { _pop.Snap(0.55); _pop.To(1, delay, 330, 9); }
-        _loop.Kick();
-    }
-
-    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e) { e.Handled = true; Clicked?.Invoke(); }
-
-    protected override void OnRender(DrawingContext dc)
-    {
-        // retângulo invisível: sem ele o WPF só detecta o clique nos pixels desenhados (a "bordinha" da gota)
-        dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, ActualWidth, ActualHeight));
-        double baseSc = VisualScale > 0 ? VisualScale : Math.Min(ActualWidth / 12.0, ActualHeight / 16.0);
-        double sc = baseSc * Math.Max(0.1, _pop.Value);
-        dc.PushTransform(new TranslateTransform(ActualWidth / 2, ActualHeight / 2));
-        dc.PushTransform(new ScaleTransform(sc, sc));
-        dc.PushTransform(new TranslateTransform(-6, -8));
-        // Vazia lê como alvo (cinza claro) e cheia como água (azul): com o traço escuro de antes a fileira de gotas
-        // sumia no cartão e parecia um divisor pontilhado, não oito copos para tocar.
-        var outline = new Pen(_fill.Value > 0.5 ? K.Sky : K.Faint, 1.25) { LineJoin = PenLineJoin.Round };
-        dc.DrawGeometry(null, outline, Shape);
-        double f = Math.Clamp(_fill.Value, 0, 1.2);
-        if (f > 0.01)
-        {
-            dc.PushClip(new RectangleGeometry(new Rect(0, 16 * (1 - Math.Min(1, f)), 12, 16)));
-            dc.DrawGeometry(K.Sky, null, Shape);
-            dc.Pop();
-        }
-        dc.Pop(); dc.Pop(); dc.Pop();
-    }
-}
-
 /// <summary>Switch estilo iOS com mola: o botão estica ao ser arrastado e salta no destino.</summary>
 public sealed class SwitchToggle : FrameworkElement
 {
@@ -393,7 +321,7 @@ public sealed class SwitchToggle : FrameworkElement
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
-        if (e.Key is Key.Space or Key.Enter) { e.Handled = true; Toggle(); return; }
+        if (e.Key is Key.Space or Key.Enter) { e.Handled = true; if (!e.IsRepeat) Toggle(); return; }
         base.OnKeyDown(e);
     }
 

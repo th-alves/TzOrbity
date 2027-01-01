@@ -7,8 +7,10 @@ namespace TzOrbity;
 public enum OrbVerb
 {
     Wake, Cancel, Dismiss, Brightness, Contrast, Volume, Again, Nudge, Glide, Stop, Mute, Unmute, Play, Pause, Next, Previous, NowPlaying,
-    Timer, TimerStop, PomodoroStart, PomodoroStop, DndOn, DndOff, Open, Close, Settings, Launch, Routine, App, Search, Browse, Message,
-    Water, Time, Date, Weather, Battery, Yes
+    Timer, TimerStop, PomodoroStart, PomodoroStop, DndOn, DndOff, Open, Close, Settings, Launch, App, Search, Browse, Message,
+    Water, Time, Date, Weather, Battery, Yes,
+    /// <summary>Fechar um programa; sem nome, o que está na frente.</summary>
+    Quit
 }
 
 /// <summary>
@@ -26,6 +28,9 @@ public enum OrbScreen { Default, Primary, First, Secondary, Internal, All }
 /// </summary>
 public sealed record OrbCommand(OrbVerb Verb, int? To = null, int By = 0, OrbScreen Screen = OrbScreen.Default, string Arg = "", string Text = "", bool Formal = false);
 
+/// <summary>A resposta a "Posso enviar?".</summary>
+internal enum OrbConsent { None, Yes, No, Fix }
+
 /// <summary>
 /// Tudo o que o Orb entende: uma lista fechada de frases. É ela que faz o reconhecimento rodar no próprio PC (o Windows
 /// só manda áudio para fora no modo de ditado livre) e que deixa cada frase ligada a uma ação, sem interpretação.
@@ -34,7 +39,7 @@ public sealed record OrbCommand(OrbVerb Verb, int? To = null, int By = 0, OrbScr
 public sealed class OrbGrammar
 {
     /// <summary>Jeitos de chamar. "órbi" e "orbe" são como quem fala português costuma dizer "Orb".</summary>
-    public static readonly string[] Wakes = { "e aí orb", "e aí órbi", "e aí orbe", "ei orb" };
+    public static readonly string[] Wakes = { "orb", "órbi", "orbe", "e aí orb", "e aí órbi", "e aí orbe", "ei orb" };
     /// <summary>Só o chamado, sem pedido atrás: multiplicar a lista inteira por cada jeito custaria caro a cada renovação.</summary>
     static readonly string[] Calls = { "ei órbi", "ei orbe", "oi orb", "oi órbi", "oi orbe", "olá orb", "olá orbe", "e aê orb", "e aê orbe", "iaí orb", "iaí orbe", "aí orb", "ô orb", "fala orb", "ok orb" };
     /// <summary>
@@ -43,21 +48,26 @@ public sealed class OrbGrammar
     /// </summary>
     internal static readonly string[] Others = { "e aí tudo bem", "e aí beleza", "e aí cara", "e aí gente", "e aí pessoal", "e aí mano", "e aí amor", "e aí o que foi", "e agora", "ei você" };
 
+    /// <summary>Chamou só pelo nome, sem "e aí" na frente.</summary>
+    internal static bool Bare(string text) => Plain(text).Split(' ')[0] is "orb" or "orbi" or "orbe";
+
     readonly Dictionary<string, OrbCommand> _phrases = new();
     readonly List<string> _said = new();
     /// <summary>Só valem depois do chamado, numa fala à parte: repeti-las com cada jeito de chamar encareceria a lista.</summary>
     readonly List<string> _loose = new();
+    /// <summary>O que dá para abrir, pelo nome.</summary>
+    readonly Dictionary<string, OrbCommand> _open = new();
+    readonly OrbSense _sense;
 
     /// <summary>Frases sem o chamado, na forma em que são faladas.</summary>
     public IReadOnlyList<string> Commands => _said;
 
     /// <param name="modules">Ids das seções ligadas.</param>
     /// <param name="shortcuts">Nomes dos atalhos do usuário (Produtividade).</param>
-    /// <param name="routines">Nomes das rotinas salvas.</param>
     /// <param name="apps">Nomes dos programas instalados, como aparecem no menu Iniciar.</param>
     /// <param name="people">Nomes dos contatos, como se diz (ver <see cref="WhatsApp.Spoken"/>).</param>
     /// <param name="names">Nomes comuns: quem ainda não tem contato guardado também precisa ser ouvido.</param>
-    public OrbGrammar(IEnumerable<string> modules, IEnumerable<string> shortcuts, IEnumerable<string> routines, IEnumerable<string>? apps = null,
+    public OrbGrammar(IEnumerable<string> modules, IEnumerable<string> shortcuts, IEnumerable<string>? apps = null,
         IEnumerable<string>? people = null, IEnumerable<string>? names = null)
     {
         Levels();
@@ -77,17 +87,69 @@ public sealed class OrbGrammar
         foreach (var id in modules)
             if (Sections.TryGetValue(id, out var titles))
                 foreach (var name in titles)
+                {
                     Add(new(OrbVerb.Open, Arg: id), "abrir " + name, "abre " + name);
+                    _open.TryAdd(Plain(name), new(OrbVerb.Open, Arg: id));
+                }
         foreach (var name in people ?? Array.Empty<string>()) Person(name, true);
         foreach (var name in names ?? Array.Empty<string>()) Person(name, false);
         // Do usuário por último: um nome dele não toma o lugar de uma frase da ilha.
-        foreach (var name in routines)
-            if (Speakable(name) is { } said) Add(new(OrbVerb.Routine, Arg: name), "rotina " + said, "iniciar rotina " + said);
         foreach (var name in shortcuts)
-            if (Speakable(name) is { } said) Add(new(OrbVerb.Launch, Arg: name), "abrir " + said, "abre " + said, said);
+            if (Speakable(name) is { } said)
+            {
+                Add(new(OrbVerb.Launch, Arg: name), "abrir " + said, "abre " + said, said);
+                _open.TryAdd(Plain(said), new(OrbVerb.Launch, Arg: name));
+            }
         foreach (var name in apps ?? Array.Empty<string>())
-            foreach (var said in AppNames(name)) Add(new(OrbVerb.App, Arg: name), "abrir " + said, "abre " + said, "abrir o " + said, "abre o " + said);
+            foreach (var said in AppNames(name))
+            {
+                Add(new(OrbVerb.App, Arg: name), "abrir " + said, "abre " + said, "abrir o " + said, "abre o " + said);
+                _open.TryAdd(Plain(said), new(OrbVerb.App, Arg: name));
+            }
+        _sense = new(_open, modules.ToHashSet());
+        // Só no fim: um jeito a mais de falar não toma o lugar de uma frase da lista.
+        foreach (var said in Everyday)
+            if (_sense.Read(said) is [var one]) Loose(one, said);
     }
+
+    /// <summary>
+    /// O dia a dia, como se fala. O reconhecedor do Windows só ouve o que está escrito numa lista; o que cada frase pede quem diz
+    /// é o <see cref="OrbSense"/>.
+    /// </summary>
+    internal static IReadOnlyList<string> Everyday => _everyday ??= Spread(
+        "abaixa|aumenta|diminui o som|volume; abaixa|aumenta um pouco o som|volume; abaixa|aumenta o som um pouco; abaixa|aumenta o som|volume bastante; zera|zerar o volume|brilho; abaixa|aumenta a música; coloca|bota|deixa o volume|brilho no máximo|mínimo; coloca|bota|deixa o volume|brilho na metade; " +
+        "tá muito alto|baixo; o som tá muito alto|baixo; a tela tá muito clara|escura; deixa a tela mais clara|escura; clareia|escurece a tela; abaixa|aumenta mais um pouco; " +
+        "muta; muta o som; tira|corta|desliga|liga|volta o som; coloca|bota|deixa no mudo; tira do mudo; desmuta; " +
+        "pausa; pausa aí; pausa isso; para de tocar; despausa; continua; dá play; dá um play; solta o som; volta a tocar; coloca uma música; " +
+        "pula; pula a música|faixa; passa a música|faixa; pula pra próxima; próxima faixa; troca de música; muda a música; volta uma música; volta pra anterior; volta pra música anterior; " +
+        "qual música tá tocando; que música tá tocando; o que tá tocando; quem canta essa música; quem tá cantando; qual o nome dessa música; " +
+        "cancela|tira|zera|desliga o timer|temporizador|alarme; inicia|começa o pomodoro; quero focar; modo foco; ativa|desativa o modo foco; " +
+        "ativa|desativa o não perturbar; coloca|tira do não perturbar; modo silencioso; ativa|desativa o modo silencioso; não quero receber avisos|notificações; silencia os avisos; silencia as notificações; " +
+        "me diz as horas; que horas são agora; que dia é hoje; hoje é que dia; que dia da semana é hoje; qual a data de hoje; " +
+        "como tá o tempo|clima; vai chover hoje; qual a temperatura; tá frio lá fora; como tá a bateria; quanto de bateria eu tenho; tá carregando; " +
+        "tomei um copo de água; bebi um copo d'água; anota um copo de água; acabei de beber água; " +
+        "mostra|abre minhas tarefas|notas; mostra minha agenda; mostra os avisos; mostra as notificações; vai pras configurações; abre os ajustes; abre o navegador; esconde a ilha").Concat(Waits()).ToArray();
+    static string[]? _everyday;
+
+    /// <summary>"abaixa|aumenta o som" são duas frases.</summary>
+    static IEnumerable<string> Spread(string all)
+    {
+        foreach (var line in all.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            IEnumerable<string> made = new[] { "" };
+            foreach (var word in line.Split(' ')) made = made.SelectMany(m => word.Split('|').Select(w => m.Length == 0 ? w : m + " " + w)).ToList();
+            foreach (var said in made) yield return said;
+        }
+    }
+
+    static IEnumerable<string> Waits()
+    {
+        foreach (int n in new[] { 1, 2, 3, 5, 10, 15, 20, 25, 30, 40, 45, 50 })
+            foreach (var lead in new[] { "me avisa em ", "me avisa daqui a ", "coloca um timer de ", "marca ", "timer " }) yield return lead + Words(n) + (n == 1 ? " minuto" : " minutos");
+        for (int n = 0; n <= 100; n += 10)
+            foreach (var lead in new[] { "coloca o volume em ", "deixa o volume em ", "volume ", "coloca o brilho em ", "deixa o brilho em ", "brilho " }) yield return lead + Words(n);
+    }
+
 
     // ---------------- Mensagens ----------------
 
@@ -136,6 +198,7 @@ public sealed class OrbGrammar
 
     OrbGrammar(IEnumerable<string> names)
     {
+        _sense = new(_open, new HashSet<string>());
         Add(new(OrbVerb.Cancel), "cancelar", "deixa pra lá", "nada não", "esquece");
         Add(new(OrbVerb.Dismiss), "dispensar", "pode dispensar", "mais nada");
         foreach (var name in names)
@@ -175,6 +238,27 @@ public sealed class OrbGrammar
         yield return said;
         int cut = said.IndexOf(' ');
         if (cut > 0 && Makers.Contains(said[..cut]) && said.Length - cut > 3) yield return said[(cut + 1)..];
+        if (Brief(said) is { } brief) yield return brief;
+    }
+
+    /// <summary>O nome para mostrar, sem o ano nem o idioma, com as maiúsculas dele.</summary>
+    internal static string Shown(string name) => System.Text.RegularExpressions.Regex.Replace(name, @"( \d{4})?( - (English|Portugu.*))?( App| Browser)?$", "") is { Length: > 2 } brief ? brief : name;
+
+    static readonly HashSet<string> Trailing = new("english inglês português browser app aplicativo desktop bit bits x64 x86".Split(' '));
+    static readonly HashSet<string> Errands = new("export exportar import importar install instalar uninstall reset redefinir migrate start stop manage change license".Split(' '));
+
+    /// <summary>
+    /// "AutoCAD 2027 English" é o "autocad", e "Opera GX Browser", o "opera gx": ninguém diz o ano nem o idioma. O que não é o programa
+    /// ("Reset AutoCAD Settings…") fica só com o nome inteiro.
+    /// </summary>
+    static string? Brief(string said)
+    {
+        var words = said.Split(' ').ToList();
+        if (Errands.Contains(words[0])) return null;
+        int all = words.Count;
+        while (words.Count > 1 && (Trailing.Contains(words[^1]) || words[^1].All(char.IsDigit))) words.RemoveAt(words.Count - 1);
+        string brief = string.Join(' ', words);
+        return words.Count < all && brief.Length >= 4 ? brief : null;
     }
 
     static readonly Dictionary<string, string[]> Sections = new()
@@ -189,6 +273,8 @@ public sealed class OrbGrammar
         ["mixer"] = new[] { "mixer", "o mixer" },
         ["system"] = new[] { "sistema", "o sistema" },
         ["ai"] = new[] { "agentes", "os agentes" },
+        // "Discord" sozinho é o programa: quem quer a seção diz que é a seção.
+        ["discord"] = new[] { "seção do discord", "a seção do discord" },
         ["mirror"] = new[] { "espelho", "o espelho", "a câmera" },
     };
 
@@ -315,6 +401,150 @@ public sealed class OrbGrammar
         Add(new(OrbVerb.Battery), "quanto tem de bateria", "como está a bateria");
     }
 
+    // ---------------- Brilho, volume e contraste: a regra ----------------
+
+    /// <summary>
+    /// Como se pede um ajuste. Uma lista de frases prontas não cabe todas as combinações, e o reconhecedor escolhe sempre a
+    /// mais parecida do que tem: "abaixa o brilho pra zero" virava "abaixa o brilho", e descia um passo por vez.
+    /// <para>Cada linha é uma opção: palavras, <c>&lt;outra regra&gt;</c> e, com <c>?</c>, o que pode faltar. O número na frente é o peso.</para>
+    /// Toda frase daqui precisa ser entendida por <see cref="Heard"/> (o runner sorteia milhares).
+    /// </summary>
+    internal static IReadOnlyDictionary<string, string[]> LevelParts => _levelParts ??= new Dictionary<string, string[]>
+    {
+        // Um fim opcional ("por favor", "aí") parece inofensivo e não é: com ruído ele derrubava os acertos em um terço, porque o
+        // reconhecedor ouve um fim em qualquer chiado. No começo não atrapalha.
+        ["pedido"] = ["30 <chamado>? <ajuste>", "3 <antes> <ajuste>", "2 <resto>"],
+        ["chamado"] = Wakes,
+        ["antes"] = ["pode", "você pode", "por favor", "quero", "eu quero", "quero que você", "dá pra"],
+        ["ajuste"] =
+        [
+            "30 <mexer> <coisa>", "3 <mexer> <coisa> <quanto>", "3 <mexer> <antesdela> <coisa>", "30 <mexer> <coisa> <ate> <valor>", "4 <mexer> <coisa> em <valor>",
+            "4 <subir> <coisa> <alto>", "4 <descer> <coisa> <fundo>", "<mexer> <coisa> <meio>",
+            "30 <por> <coisa> <em> <valor>", "6 <por> <coisa> <alto>", "6 <por> <coisa> <fundo>", "2 <por> <coisa> <meio>",
+            "2 <por> <valor> de <nome>", "2 <coisa> <em> <valor>", "2 <mexer> tudo <coisa>", "3 <zerar> o <nome>", "3 <maismenos> <nome>", "3 <por> <maismenos> <nome>",
+            "15 <nome> <em>? <valor>", "6 <nome> <alto>", "6 <nome> <fundo>", "2 <nome> <meio>"
+        ],
+        // Continua o ajuste anterior, ou a frase que a pessoa cortou no meio.
+        ["resto"] = ["<mexer> <ate> <valor>", "<por> <em> <valor>", "<ate> <valor>", "<numero> por cento", "mais <numero> por cento", "menos <numero> por cento", "no máximo", "no mínimo", "na metade"],
+        ["mexer"] = ["<subir>", "<descer>"],
+        ["subir"] = ["aumentar", "aumenta", "aumente", "subir", "sobe", "suba"],
+        ["descer"] = ["diminuir", "diminui", "diminua", "abaixar", "abaixa", "abaixe", "baixar", "baixa", "reduzir", "reduz"],
+        ["por"] = ["colocar", "coloca", "coloque", "botar", "bota", "deixar", "deixa", "põe", "ajustar", "ajusta", "mudar", "muda"],
+        ["quanto"] = ["3 um pouco", "um pouquinho", "bastante"],
+        ["antesdela"] = ["3 um pouco", "um pouquinho", "bastante", "2 mais", "2 mais um pouco"],
+        ["maismenos"] = ["mais", "menos"],
+        ["zerar"] = ["zera", "zerar", "zere"],
+        ["ate"] = ["para", "pra", "até"],
+        ["em"] = ["10 em", "6 para", "6 pra", "no"],
+        ["alto"] = ["2 no máximo", "no talo", "ao máximo", "até o máximo", "pro máximo"],
+        ["fundo"] = ["no mínimo", "ao mínimo", "até o mínimo", "pro mínimo"],
+        ["meio"] = ["na metade", "pela metade", "até a metade"],
+        ["coisa"] = ["40 o <nome>", "esse <nome>", "2 a tela", "2 a luz da tela"],
+        ["nome"] = ["30 volume", "15 som", "30 brilho", "2 brilho <tela>", "volume do computador", "2 contraste", "contraste <tela>"],
+        ["tela"] = Screens.Where(s => s.Said.Length > 0).Select(s => s.Said.Trim()).ToArray(),
+        ["valor"] = ["<redondo>", "4 <numero> por cento"],
+        // Quase todo mundo pede de dez em dez ou de cinco em cinco: na dúvida, o redondo. Um e dois ficam de fora: ninguém pede 2%, e
+        // "brilho do monitor dois" já quer dizer outra coisa.
+        ["numero"] = Enumerable.Range(0, 101).Where(n => n is not (1 or 2)).Select(n => (n % 10 == 0 ? "200 " : n % 5 == 0 ? "60 " : "1 ") + Words(n)).ToArray(),
+        ["redondo"] = Enumerable.Range(0, 21).Select(n => (n % 2 == 0 ? "3 " : "1 ") + Words(n * 5)).ToArray()
+    };
+
+    static Dictionary<string, string[]>? _levelParts;
+
+    /// <summary>A regra no formato que o Windows lê (SRGS).</summary>
+    internal static string LevelRules => _levelRules ??= Srgs();
+    static string? _levelRules;
+
+    static string Srgs()
+    {
+        static string Ref(string token) => $"<ruleref uri=\"#{token.Trim('<', '>', '?')}\"/>";
+        var xml = new StringBuilder($"<?xml version=\"1.0\" encoding=\"utf-8\"?><grammar version=\"1.0\" xml:lang=\"{SpeechHelp.Language}\" root=\"pedido\" xmlns=\"http://www.w3.org/2001/06/grammar\">");
+        foreach (var (name, options) in LevelParts)
+        {
+            xml.Append($"<rule id=\"{name}\"{(name == "pedido" ? " scope=\"public\"" : "")}><one-of>");
+            foreach (var option in options)
+            {
+                var (weight, tokens) = Option(option);
+                xml.Append(weight == 1 ? "<item>" : $"<item weight=\"{weight}\">")
+                    .Append(string.Join(' ', tokens.Select(t => t[0] != '<' ? t : t[^1] == '?' ? $"<item repeat=\"0-1\">{Ref(t)}</item>" : Ref(t)))).Append("</item>");
+            }
+            xml.Append("</one-of></rule>");
+        }
+        return xml.Append("</grammar>").ToString();
+    }
+
+    internal static (int Weight, string[] Tokens) Option(string option)
+    {
+        var tokens = option.Split(' ');
+        return int.TryParse(tokens[0], out int weight) ? (weight, tokens[1..]) : (1, tokens);
+    }
+
+    /// <summary>
+    /// O que o reconhecedor devolveu: uma frase da lista ou um ajuste feito com a regra. Só para o que foi ouvido por ele;
+    /// texto escrito ou transcrito passa por <see cref="Understand"/>.
+    /// </summary>
+    public (bool Called, OrbCommand Command)? Heard(string text)
+    {
+        if (Resolve(text) is { } hit) return hit;
+        string said = Plain(text);
+        string? call = Wakes.Select(Plain).FirstOrDefault(c => said.StartsWith(c + " ", StringComparison.Ordinal));
+        if (call != null) said = said[(call.Length + 1)..];
+        if (_sense.Read(said) is [{ Verb: OrbVerb.Brightness or OrbVerb.Contrast or OrbVerb.Volume } level]) return (call != null, level);
+        return call == null && OrbSense.Rest(said) is { } rest ? (false, rest) : null;
+    }
+
+    /// <summary>As palavras dos pedidos, com os nomes de programas, seções e pessoas (<see cref="SpeechHints"/>).</summary>
+    /// <summary>
+    /// Os pedidos do dia a dia por extenso, para a segunda passada do ouvido próprio (<see cref="SpeechList"/>). Sem mensagens: a pessoa e o
+    /// texto só valem ditos com clareza.
+    /// </summary>
+    // Uma palavra só ("mais", "para") se parece com pedaço de qualquer frase: fica de fora.
+    public IEnumerable<string> Spelled() => Dictated().Where(s => s.Contains(' ') && s.Length >= 7);
+
+    IEnumerable<string> Dictated()
+    {
+        foreach (var said in _said.Concat(_loose))
+            if (_phrases[Plain(said)].Verb is not (OrbVerb.Message or OrbVerb.Wake or OrbVerb.Yes or OrbVerb.Dismiss or OrbVerb.Cancel)) yield return said;
+        foreach (var said in Everyday) if (Understand(said) is { } known && known.All(c => c.Verb is not (OrbVerb.Message or OrbVerb.Yes or OrbVerb.Dismiss or OrbVerb.Cancel))) yield return said;
+        foreach (var name in _open.Keys.Concat(OrbSense.Places))
+            foreach (var lead in new[] { "abre ", "abre o ", "abre a ", "abrir o ", "abrir a " }) if (Understand(lead + name) != null) yield return lead + name;
+        foreach (var name in _open.Where(o => o.Value.Verb == OrbVerb.App).Select(o => o.Key))
+            foreach (var lead in new[] { "fecha o ", "fecha a ", "fechar o ", "fechar a " }) if (Understand(lead + name) is [{ Verb: OrbVerb.Quit }]) yield return lead + name;
+        foreach (int n in new[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30, 35, 40, 45, 50, 60 })
+            foreach (var lead in new[] { "iniciar timer de ", "inicia um timer de ", "iniciar o timer de ", "timer de ", "coloca um timer de ", "põe um timer de ", "coloca timer de " })
+            {
+                yield return $"{lead}{n} {(n == 1 ? "minuto" : "minutos")}";
+                yield return $"{lead}{Words(n)} {(n == 1 ? "minuto" : "minutos")}";
+            }
+        string[] verbs = ["", "coloca o ", "bota o ", "põe o ", "deixa o ", "abaixa o ", "diminui o ", "aumenta o ", "sobe o "];
+        foreach (var verb in verbs)
+            foreach (var noun in new[] { "volume", "som", "brilho" })
+            {
+                foreach (var end in new[] { "no máximo", "no mínimo", "na metade" }) yield return $"{verb}{noun} {end}";
+                foreach (var way in new[] { " ", " em ", " para ", " pra " })
+                    for (int n = 0; n <= 100; n += 5)
+                    {
+                        yield return verb + noun + way + n;
+                        yield return verb + noun + way + n + "%";
+                        yield return verb + noun + way + Words(n);
+                        yield return verb + noun + way + Words(n) + " por cento";
+                    }
+            }
+    }
+
+    public IEnumerable<string> Words() => Lines(true).SelectMany(l => l.Split(' ')).Concat(OrbSense.Words).Distinct();
+
+    /// <summary>
+    /// Um ajuste dito de um jeito que conversa e TV também têm: só o resto da frase ("cinquenta por cento") ou um começo comum
+    /// ("você pode…"). Fora do meio de um pedido, só vale ouvido com clareza.
+    /// </summary>
+    public bool Casual(string text)
+    {
+        string said = Plain(text);
+        if (Find(said) != null || Heard(text) is not { Called: false }) return false;
+        return OrbSense.Rest(said) != null || LevelParts["antes"].Any(a => said.StartsWith(Plain(a) + " ", StringComparison.Ordinal));
+    }
+
     void Add(OrbCommand command, params string[] phrases)
     {
         foreach (var phrase in phrases)
@@ -331,17 +561,31 @@ public sealed class OrbGrammar
     public static IEnumerable<string> CallLines => Wakes.Concat(Calls);
 
     /// <summary>
+    /// O chamado com uma saída ao lado: "isto é outra coisa" (GARBAGE). Uma lista só de frases empurra qualquer conversa para a mais
+    /// parecida, e a mais curta costuma ser o chamado. Na bancada, conversa comum que o acordava caiu de 44 para 1 em 360.
+    /// </summary>
+    internal static string CallRules => _callRules ??= $"<?xml version=\"1.0\" encoding=\"utf-8\"?><grammar version=\"1.0\" xml:lang=\"{SpeechHelp.Language}\" root=\"chamado\" xmlns=\"http://www.w3.org/2001/06/grammar\">"
+        + $"<rule id=\"chamado\" scope=\"public\"><one-of>{string.Concat(CallLines.Select(c => $"<item>{c}</item>"))}<item><ruleref special=\"GARBAGE\"/></item></one-of></rule></grammar>";
+    static string? _callRules;
+
+    /// <summary>
     /// A lista para o reconhecedor: cada chamado com cada pedido logo atrás e os pedidos soltos (que só valem depois do
     /// chamado ou do atalho).
     /// </summary>
-    public List<string> Lines()
+    /// <param name="levels">Com os ajustes de brilho, volume e contraste. Sem eles quando a regra vai junto (<see cref="LevelRules"/>).</param>
+    public List<string> Lines(bool levels = true)
     {
         var lines = new List<string>(Others);
-        foreach (var wake in Wakes) lines.AddRange(_said.Select(s => wake + " " + s));
-        lines.AddRange(_said);
-        lines.AddRange(_loose);
+        var said = levels ? _said : _said.Where(s => !Ruled(s)).ToList();
+        foreach (var wake in Wakes) lines.AddRange(said.Select(s => wake + " " + s));
+        lines.AddRange(said);
+        lines.AddRange(levels ? _loose : _loose.Where(s => !Ruled(s)));
         return lines;
     }
+
+    /// <summary>A regra já cobre esta frase? As que não dizem o nome do ajuste ("mais alto", "a tela tá clara") continuam na lista.</summary>
+    bool Ruled(string phrase) => _phrases[Plain(phrase)].Verb is OrbVerb.Brightness or OrbVerb.Contrast or OrbVerb.Volume
+        && Plain(phrase).Split(' ') is var words && (words.Contains("brilho") || words.Contains("contraste") || words.Contains("volume"));
 
     /// <summary>
     /// O que a frase reconhecida pede. <c>Called</c> diz se veio com o chamado; só o chamado devolve
@@ -386,7 +630,7 @@ public sealed class OrbGrammar
     /// <summary>O que liga um pedido ao outro, ou só é educação.</summary>
     static readonly HashSet<string> Glue = new() { "e", "depois", "tambem", "entao", "ai", "em seguida", "por favor" };
     /// <summary>Completos sozinhos. "Mais", "para" ou uma mensagem no meio de uma frase podem ser parte dela.</summary>
-    static bool Joins(OrbCommand c) => c.Verb is not (OrbVerb.Wake or OrbVerb.Cancel or OrbVerb.Dismiss or OrbVerb.Stop or OrbVerb.Again or OrbVerb.Nudge or OrbVerb.Glide or OrbVerb.Message or OrbVerb.Yes);
+    internal static bool Joins(OrbCommand c) => c.Verb is not (OrbVerb.Wake or OrbVerb.Cancel or OrbVerb.Dismiss or OrbVerb.Stop or OrbVerb.Again or OrbVerb.Nudge or OrbVerb.Glide or OrbVerb.Message or OrbVerb.Yes);
 
     /// <summary>
     /// "Pause o vídeo e abra o Spotify": cada pedido, na ordem. null = algum pedaço não está na lista; aí nenhum vale, para
@@ -399,8 +643,115 @@ public sealed class OrbGrammar
         int from = 0;
         foreach (var call in Wakes.Concat(Calls).Select(Plain))
             if (all.StartsWith(call + " ", StringComparison.Ordinal)) { from = call.Split(' ').Length; break; }
-        return Walk(words, starts, from);
+        return Once(Walk(words, starts, from));
     }
+
+    /// <summary>"Abaixa o som, tá muito alto" é um pedido com o motivo, e não dois.</summary>
+    internal static List<OrbCommand>? Once(List<OrbCommand>? all)
+    {
+        for (int i = (all?.Count ?? 0) - 1; i > 0; i--)
+            if (all![i] == all[i - 1] && all[i] is { To: null, Verb: OrbVerb.Volume or OrbVerb.Brightness or OrbVerb.Contrast }) all.RemoveAt(i);
+        return all;
+    }
+
+    /// <summary>
+    /// O pedido escrito ou transcrito, do jeito que a pessoa falou: a lista primeiro, depois o sentido (<see cref="OrbSense"/>).
+    /// null = não foi entendido por inteiro, e nada deve ser feito.
+    /// </summary>
+    public IReadOnlyList<OrbCommand>? Understand(string text) => Resolve(text) is { } hit ? new[] { hit.Command } : ResolveAll(text) ?? _sense.Read(text);
+
+    static readonly HashSet<string> Thanks = new("obrigado obrigada brigado brigada valeu tchau falou".Split(' ')),
+        Small = new("orb e ai muito muita por enquanto so era isso mais nada ta bom ok okay certo beleza cara mano viu entao pode ir demais mesmo pela ajuda hoje boa noite ate logo amanha".Split(' '));
+    /// <summary>
+    /// A resposta a "Posso enviar?". O sim precisa que todas as palavras sejam de um sim: "pode ser que chova" não manda mensagem. Um "não" em
+    /// qualquer lugar vence.
+    /// </summary>
+    internal static OrbConsent Answer(string text)
+    {
+        string said = Regex.Replace(Plain(text), @"^e ai orb\b ?", "");
+        var words = said.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length is 0 or > 9) return OrbConsent.None;
+        if (words.Any(w => w is "corrige" or "corrigir" or "corrija" or "errado" or "errada" or "errou" or "muda" or "mudar" or "mude" or "troca" or "trocar" or "troque" or "refaz" or "refazer")) return OrbConsent.Fix;
+        if (words.Any(w => w is "nao" or "cancela" or "cancelar" or "cancele" or "cancelado" or "desiste" or "desisto" or "esquece" or "negativo" or "dispensar") || said == "para" || said.StartsWith("deixa", StringComparison.Ordinal)) return OrbConsent.No;
+        return words.Any(Sure.Contains) && words.All(w => Sure.Contains(w) || Beside.Contains(w)) && !said.EndsWith("enviar mensagem", StringComparison.Ordinal) ? OrbConsent.Yes : OrbConsent.None;
+    }
+    static readonly HashSet<string> Sending = new("envia enviar envie manda mandar mande".Split(' ')),
+        Sure = new(Sending.Concat("sim pode ok isso confirma confirmo confirmar claro perfeito certo".Split(' '))),
+        Beside = new("orb mesmo ai la e por favor pra para ela ele agora ja vai ta esta bom beleza a essa mensagem".Split(' '));
+    /// <summary>O sim diz o que é para fazer ("pode enviar"), e não só "sim", que qualquer vídeo tocando também diz.</summary>
+    internal static bool Sends(string text) => Plain(text).Split(' ').Any(Sending.Contains);
+
+    /// <summary>
+    /// "Valeu, era isso", "obrigado, Orb", "tchau": a conversa acabou. Todas as palavras têm de ser de despedida: "obrigado pela carona" não é
+    /// com o Orb. Fica fora da lista de frases porque é também texto comum de mensagem ditada: quem chama confere antes.
+    /// </summary>
+    internal static bool Farewell(string text)
+    {
+        string said = Plain(text);
+        var words = said.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return words.Length is > 0 and <= 8 && (words.Any(Thanks.Contains) || Leaving(said) || said is "era isso" or "era so isso") && words.All(w => Thanks.Contains(w) || Small.Contains(w));
+    }
+    static bool Leaving(string said) => Regex.IsMatch(said, @"\b(?:tchau|ate (?:mais|logo|amanha))\b", RegexOptions.CultureInvariant);
+    internal static string Goodbye(string text) => Leaving(Plain(text)) ? "Até mais!" : "Por nada!";
+
+    /// <summary>Palavras em que ninguém termina uma frase: a pessoa parou para pensar no que vem depois.</summary>
+    static readonly HashSet<string> Hanging = new("o a os as um uma pra para pro pros em no na nos nas num numa de do da dos das ate por pelo pela com e que ou ao meu minha".Split(' '));
+
+    /// <summary>
+    /// Quanto silêncio, em ms, encerra este pedido. "Volume em vinte" está completo. "Aumenta o volume" pode ainda ganhar um valor, e
+    /// "abaixa o brilho para" com certeza vai: fazer já seria mexer 15 pontos no lugar do que a pessoa ia dizer.
+    /// </summary>
+    public int Patience(string text)
+    {
+        string said = Plain(text);
+        string[] words = said.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length > 1 && Hanging.Contains(words[^1])) return 2600;
+        if (said is "sim" or "nao") return 550;
+        var asked = Heard(text) is { } hit ? new[] { hit.Command } : Understand(text);
+        if (asked is not { Count: > 0 }) return 1500;
+        bool open = asked[^1] is { Verb: OrbVerb.Brightness or OrbVerb.Contrast or OrbVerb.Volume or OrbVerb.Nudge, To: null } && !OrbSense.Counts(words)
+            || words.Length == 1 && asked[^1].Verb is (OrbVerb.Stop or OrbVerb.Pause);
+        // "Aumenta um pouco" nem disse o quê.
+        return !open ? 550 : asked[^1].Verb == OrbVerb.Nudge ? 1600 : 1100;
+    }
+
+    /// <summary>O programa que a frase manda fechar ("" = o da frente); null = não é isso.</summary>
+    public string? Quits(string text) => Understand(text) is [{ Verb: OrbVerb.Quit } quit] ? quit.Arg : null;
+
+    /// <summary>Como o nome estrangeiro sai em português, e como as pessoas chamam o programa quando ele está na frente delas.</summary>
+    static readonly Dictionary<string, string[]> Aloud = new()
+    {
+        ["nvidia"] = ["enividia", "nividia", "envidia", "inevidia", "enevidia"], ["whatsapp"] = ["zap", "whats", "uatizap"], ["google chrome"] = ["google", "gugol", "gugou", "crome", "navegador"], ["chatgpt"] = ["chat gpt", "chat", "chat gepeto"],
+        ["claude"] = ["cloud", "clode", "claudi"], ["opencode"] = ["open code"], ["opera gx"] = ["opera", "navegador"], ["microsoft edge"] = ["navegador"], ["autocad"] = ["auto cad", "autocade"],
+        ["file explorer"] = ["explorador de arquivos", "explorador", "pasta"], ["calculator"] = ["calculadora"], ["notepad"] = ["bloco de notas"], ["control panel"] = ["painel de controle"], ["sketchup 2026"] = ["sketchup", "esquete up"],
+        ["spotify"] = ["espotifai"], ["discord"] = ["discorde"], ["microsoft store"] = ["loja"], ["visual studio code"] = ["vs code"]
+    };
+
+    /// <summary>
+    /// Todo jeito de mandar fechar estes programas, e qual cada um fecha. Só o que está aberto pode ser fechado: com meia dúzia de candidatos, dá para
+    /// reconhecer pelo som um nome que a leitura errou. Um jeito que serviria a dois programas fica de fora.
+    /// </summary>
+    /// <param name="bare">A pergunta foi "qual programa?": vale só o nome.</param>
+    internal static Dictionary<string, string> Closing(IEnumerable<string> open, bool bare = false)
+    {
+        var owners = new Dictionary<string, HashSet<string>>();
+        foreach (string app in open.Distinct())
+            foreach (string name in AppNames(app).ToList().SelectMany(n => Aloud.GetValueOrDefault(Plain(n), []).Prepend(n)))
+                foreach (string lead in new[] { "fecha o ", "fecha a ", "fecha ", "fechar o ", "fechar a ", "fechar ", "feche o ", "feche a " }.Concat(bare ? ["", "o ", "a "] : []))
+                    (owners.TryGetValue(lead + name, out var set) ? set : owners[lead + name] = new()).Add(app);
+        return owners.Where(o => o.Value.Count == 1).ToDictionary(o => o.Key, o => o.Value.First());
+    }
+
+    static readonly HashSet<string> Household = new("porta portas portao janela janelas loja boca olho olhos conta negocio mes gas torneira geladeira ziper livro cortina mochila caixa ai isso aqui".Split(' '));
+    /// <summary>"Fecha o" e um nome curto, que não é coisa da casa: é um programa, mesmo que a leitura tenha errado qual.</summary>
+    internal static bool Shutting(string text) => Plain(text).Split(' ') is { Length: >= 2 and <= 6 } words && words[0] is "fecha" or "feche" or "fechar" or "encerra" or "encerre" or "encerrar"
+        && !words.Contains("e") && !Household.Contains(words[^1]);
+
+    /// <summary>"Fecha" e um nome só parecido com o de um programa, também só para perguntar.</summary>
+    internal OrbCommand? Ending(string text) => _sense.Ending(text);
+
+    /// <summary>O que a frase parece pedir, só para perguntar.</summary>
+    public OrbCommand? Nearly(string text) => _sense.Nearly(text);
 
     /// <summary>A frase termina com um pedido da lista ("mande um oi para a Ana e abra o Spotify")?</summary>
     public bool Trails(string text)
@@ -412,7 +763,7 @@ public sealed class OrbGrammar
     }
 
     /// <summary>As palavras, e quais vêm logo depois de uma pontuação.</summary>
-    static (List<string> Words, List<bool> Starts) Split(string text)
+    internal static (List<string> Words, List<bool> Starts) Split(string text)
     {
         var (words, starts) = (new List<string>(), new List<bool>());
         foreach (var part in Regex.Split(text, @"[,;.!?\n]+"))
@@ -457,12 +808,17 @@ public sealed class OrbGrammar
     {
         // Depois de "diminuir", "mais" é diminuir mais; depois de um valor exato, é aumentar.
         OrbVerb.Again when last != null => last with { To = null, By = Step(last.Verb, last.By < 0 ? -asked.By : asked.By) },
+        OrbVerb.Nudge when last != null && asked.To is { } to => last with { To = to, By = 0 },
+        OrbVerb.Nudge when last != null && asked.Arg == Exactly => last with { To = null, By = asked.By },
         OrbVerb.Nudge when last != null => last with { To = null, By = Step(last.Verb, asked.By) },
         OrbVerb.Glide when Enum.TryParse<OrbVerb>(asked.Arg, out var verb) => new(verb, By: asked.By * GlideStep, Screen: asked.Screen),
         OrbVerb.Glide when last != null => last with { To = null, By = asked.By * GlideStep },
         OrbVerb.Again or OrbVerb.Nudge or OrbVerb.Glide => null,
         _ => asked
     };
+
+    /// <summary>No <see cref="OrbCommand.Arg"/> de um Nudge: By já é a quantidade dita ("mais dez por cento"), e não um tamanho.</summary>
+    internal const string Exactly = "exato";
 
     /// <summary>Quanto o ajuste contínuo anda a cada passo.</summary>
     internal const int GlideStep = 4;
@@ -471,7 +827,7 @@ public sealed class OrbGrammar
     internal static string Plain(string text)
     {
         var sb = new StringBuilder(text.Length);
-        foreach (char c in text.ToLowerInvariant().Normalize(NormalizationForm.FormD))
+        foreach (char c in text.Replace('İ', 'i').ToLowerInvariant().NormalizeAny(NormalizationForm.FormD))
         {
             if (CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark) continue;
             if (char.IsLetterOrDigit(c)) sb.Append(c);

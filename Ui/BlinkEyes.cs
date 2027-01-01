@@ -26,6 +26,12 @@ internal sealed class EyeInk
 
     readonly EyeBall.Face _face;
 
+    /// <summary>A brasa em outra cor que não o acento: a de uma skin.</summary>
+    public Color? Tint { get; set; }
+    Color _own;
+    int _ownLevel;
+    Pen[]? _ownPens;
+
     public EyeInk(EyeBall.Face face)
     {
         _face = face;
@@ -62,7 +68,7 @@ internal sealed class EyeInk
 
         // As duas brasas antes dos dois olhos: a de um não pode tingir o branco do outro.
         dc.PushOpacity(glow);
-        foreach (var pen in Ember(scale))
+        foreach (var pen in Tint is { } tint ? Own(tint, scale) : Ember(scale))
             for (int side = 0; side < 2; side++) dc.DrawGeometry(null, pen, _shapes[side]);
         dc.Pop();
 
@@ -92,6 +98,14 @@ internal sealed class EyeInk
         return Edges[level] = pen;
     }
 
+    Pen[] Own(Color tint, double scale)
+    {
+        int level = Level(scale);
+        if (_ownPens is { } pens && _own == tint && _ownLevel == level) return pens;
+        (_own, _ownLevel) = (tint, level);
+        return _ownPens = Embered(tint, level);
+    }
+
     /// <summary>Canetas da brasa no acento vivo; só são refeitas quando o acento muda.</summary>
     static Pen[] Ember(double scale)
     {
@@ -103,8 +117,12 @@ internal sealed class EyeInk
         }
         int level = Level(scale);
         if (Embers[level] is { } pens) return pens;
-        var vivid = CometStage.Vivid(accent);
-        pens = new Pen[EmberWidth.Length];
+        return Embers[level] = Embered(CometStage.Vivid(accent), level);
+    }
+
+    static Pen[] Embered(Color vivid, int level)
+    {
+        var pens = new Pen[EmberWidth.Length];
         for (int i = 0; i < pens.Length; i++)
         {
             var brush = new SolidColorBrush(Color.FromArgb((byte)Math.Round(255 * EmberAlpha[i]), vivid.R, vivid.G, vivid.B));
@@ -112,7 +130,7 @@ internal sealed class EyeInk
             pens[i] = new Pen(brush, EmberWidth[i] * level / 100.0) { LineJoin = PenLineJoin.Round };
             pens[i].Freeze();
         }
-        return Embers[level] = pens;
+        return pens;
     }
 
     static int Level(double scale) => Math.Clamp((int)Math.Round(scale * 100), 1, Edges.Length - 1);

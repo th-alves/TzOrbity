@@ -39,6 +39,29 @@ internal static class ToastPhoto
         catch (Exception e) { Log.Write($"foto do WhatsApp: não veio ({e.GetType().Name})"); return null; }     // o endereço não vai para o log
     });
 
+    /// <summary>A chave que o WhatsApp põe no aviso para abrir a mensagem; vazia se não der para ler.</summary>
+    public static Task<string> KeyAsync(uint id) => Task.Run(async () =>
+    {
+        try
+        {
+            string? xml = Payload(id);
+            if (xml == null) { await Task.Delay(400); xml = Payload(id); }
+            return Key(xml);
+        }
+        catch (Exception e) { Log.Write($"chave do WhatsApp: não veio ({e.GetType().Name})"); return ""; }
+    });
+
+    internal static string Key(string? xml)
+    {
+        if (string.IsNullOrWhiteSpace(xml)) return "";
+        try
+        {
+            string launch = (string?)XDocument.Parse(xml.Trim('\0', '\uFEFF', ' ')).Root?.Attribute("launch") ?? "";
+            return launch.Split('&').FirstOrDefault(p => p.StartsWith("key=", StringComparison.Ordinal))?[4..] ?? "";
+        }
+        catch (System.Xml.XmlException) { return ""; }
+    }
+
     /// <summary>O endereço da foto no aviso; null = sem foto, ou de um lugar que não é o WhatsApp.</summary>
     internal static Uri? Address(string? xml)
     {
@@ -54,19 +77,7 @@ internal static class ToastPhoto
         catch (System.Xml.XmlException) { return null; }
     }
 
-    internal static ImageSource Decode(byte[] bytes)
-    {
-        using var stream = new MemoryStream(bytes);
-        var image = new BitmapImage();
-        image.BeginInit();
-        image.CacheOption = BitmapCacheOption.OnLoad;
-        image.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
-        image.DecodePixelWidth = 96;
-        image.StreamSource = stream;
-        image.EndInit();
-        image.Freeze();
-        return image;
-    }
+    internal static ImageSource Decode(byte[] bytes) => SafeImage.Open(bytes, 96, plain: true);
 
     // ---------------- Banco de avisos ----------------
 

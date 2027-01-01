@@ -21,6 +21,8 @@ sealed partial class SettingsPage
 
     public StackPanel Root { get; } = new();
     public List<SettingsRow> Rows { get; } = new();
+    /// <summary>Botão à direita do título da página.</summary>
+    public FrameworkElement? HeaderAction { get; private set; }
     /// <summary>Descartada: perda de foco atrasada não pode regravar o texto velho.</summary>
     public bool Retired { get; set; }
     bool Dead => Retired || _win.Gone;

@@ -20,9 +20,10 @@ public static class Diagnostics
     static readonly List<Entry> _items = new();
     static readonly Dictionary<string, int> _counts = new();
     static readonly object _lock = new();
-    static readonly DateTime _start = DateTime.Now;
+    static readonly DateTime _start = Started();      // a do processo: esta classe só nasce no primeiro uso, às vezes horas depois
 
     public static long Errors { get; private set; }
+    static DateTime Started() { using var me = Process.GetCurrentProcess(); return me.StartTime; }
     public static TimeSpan Uptime => DateTime.Now - _start;
 
     /// <summary>Mesma assinatura repetida: algo está quebrado de verdade, não foi um caso isolado.</summary>

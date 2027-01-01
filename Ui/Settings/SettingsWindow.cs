@@ -22,29 +22,29 @@ public sealed class SettingsWindow : Window
     /// <summary>A tela cheia dos Ajustes não pode contar como app em tela cheia para a ilha.</summary>
     internal static bool IsWindow(IntPtr hwnd) => _inst is { } open && open._hwnd == hwnd;
 
-    static AppSettings S => Settings.Current;
-
     const string Island = "ILHA", Content_ = "CONTEÚDO", App_ = "APLICATIVO";
 
     // A tabela vem antes de PageIds: os campos estáticos são iniciados na ordem do texto.
     static readonly PageDef[] Defs =
     {
-        new("aparencia", Island, "Aparência", "O visual da ilha.", "\uE706", p => p.Appearance()),
-        new("movimento", Island, "Movimento", "Como a ilha se mexe.", "\uE945", p => p.MotionPage()),
-        new("comportamento", Island, "Comportamento", "Quando a ilha abre e recolhe.", "\uE713", p => p.Behavior()),
-        new("recolhida", Island, "Ilha recolhida", "O que aparece e o que o mouse faz com ela fechada.", "\uE73F", p => p.Collapsed()),
-        new("modulos", Content_, "Módulos", "O que entra na barra da ilha e em que ordem.", "\uE772", p => p.ModulesPage()),
-        new("foco", Content_, "Foco e timers", "Pomodoro, pausas e silêncio durante o foco.", "\uE916", p => p.FocusPage()),
-        new("midia", Content_, "Mídia e som", "Capas, letras e os sons da ilha.", "\uE8D6", p => p.MediaAndSound()),
-        new("notificacoes", Content_, "Notificações", "O que a ilha avisa e quando fica quieta.", "\uE715", p => p.Notifications()),
-        new("integracoes", Content_, "Integrações", "Serviços e pastas que alimentam a ilha.", "\uE71B", p => p.Integrations()),
-        new("orb", Content_, "E aí, Orb", "O assistente da ilha: o que ele faz e como falar com ele.", "\uE720", p => p.Orb()),
+        new("aparencia", Island, "Aparência", "Cores, olhos, tamanho e lugar da ilha na tela.", "\uE706", p => p.Appearance()),
+        new("movimento", Island, "Movimento", "Animações ao abrir, fechar e trocar de página.", "\uE945", p => p.MotionPage()),
+        new("comportamento", Island, "Comportamento", "Quando a ilha abre e fecha.", "\uE713", p => p.Behavior()),
+        new("recolhida", Island, "Ilha fechada", "O que aparece e o que o mouse faz com a ilha fechada.", "\uE73F", p => p.Collapsed()),
+        new("modulos", Content_, "Seções", "Escolha o que aparece na ilha e arraste para reordenar.", "\uE772", p => p.ModulesPage()),
+        new("foco", Content_, "Foco e timers", "Quanto duram o foco e as pausas do Pomodoro.", "\uE916", p => p.FocusPage()),
+        new("midia", Content_, "Mídia", "Capas, cores e letras das músicas e dos vídeos.", "\uE8D6", p => p.MediaAndSound()),
+        new("notificacoes", Content_, "Notificações", "Quais avisos aparecem na ilha, por quanto tempo e com que som.", "\uE715", p => p.Notifications()),
+        new("naoperturbe", Content_, "Não Perturbe", "Quando a ilha fica quieta, por quanto tempo e quem ainda passa.", "\uE708", p => p.DoNotDisturb()),
+        new("integracoes", Content_, "Integrações", "Clima, calendários, Discord, agentes de IA e pastas.", "\uE71B", p => p.Integrations()),
+        new("orb", Content_, "Orb", "O assistente da ilha: o que ele faz, como falar com ele e o jeito dele.", "\uE720", p => p.Orb()),
         new("geral", App_, "Geral", "Inicialização, atualizações e versão.", "\uE80F", p => p.General()),
         new("novidades", App_, "Novidades", "O que mudou em cada versão.", "\uE789", p => p.News()),
-        new("atalhos", App_, "Atalhos e rotinas", "Teclas que chamam a ilha de qualquer lugar.", "\uE765", p => p.Shortcuts()),
-        new("jogos", App_, "Jogos e energia", "O que a ilha corta quando o computador precisa de fôlego.", "\uE7FC", p => p.Games()),
+        new("atalhos", App_, "Atalhos", "Teclas rápidas para usar a ilha sem o mouse.", "\uE765", p => p.Shortcuts()),
+        new("desempenho", App_, "Desempenho", "O que mais pesa na ilha, para desligar se o computador estiver lento.", "\uEC4A", p => p.Performance()),
+        new("jogos", App_, "Jogos e energia", "Como a ilha se comporta em jogos e com bateria fraca.", "\uE7FC", p => p.Games()),
         new("privacidade", App_, "Privacidade e dados", "O que fica guardado e o que sai do computador.", "\uE72E", p => p.Privacy()),
-        new("diagnostico", App_, "Diagnóstico", "Saúde do app e o que fazer se algo falhar.", "\uE9D9", p => p.DiagnosticsPage()),
+        new("diagnostico", App_, "Diagnóstico", "Veja se está tudo funcionando e peça ajuda.", "\uE9D9", p => p.DiagnosticsPage()),
     };
 
     /// <summary>Ids na ordem da barra lateral.</summary>
@@ -90,6 +90,7 @@ public sealed class SettingsWindow : Window
     sealed record NavItem(RadioButton Button, Action<bool, bool> Paint);
 
     internal bool Gone => _gone;
+    internal SectionsBoard? BoardForTest => _page?.Board;
 
     public SettingsWindow()
     {
@@ -703,11 +704,15 @@ public sealed class SettingsWindow : Window
         var def = Defs[_tab];
         var page = _page = BuildPage(def);
 
-        var header = new StackPanel { Margin = new Thickness(4, 4, 0, 16) };
+        var words = new StackPanel();
+        var header = K.Cols("*", "auto");
+        header.Margin = new Thickness(4, 4, 0, 16);
+        header.Children.Add(words);
+        if (page.HeaderAction is { } action) header.Children.Add(action.At(col: 1));
         var title = K.T(def.Title, 25.6, K.Fg, true);
         AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level1);
-        header.Children.Add(title);
-        header.Children.Add(SettingsUi.Wrapped(def.Subtitle, 12.8, K.Dim).M(0, 6, 0, 0));
+        words.Children.Add(title);
+        words.Children.Add(SettingsUi.Wrapped(def.Subtitle, 12.8, K.Dim).M(0, 6, 0, 0));
 
         var body = new StackPanel { MaxWidth = ContentMaxW, Margin = new Thickness(0, 0, 12, 0) };
         body.Children.Add(header);

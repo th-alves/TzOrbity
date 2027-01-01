@@ -12,6 +12,8 @@ baixa da internet. Este documento diz o que está coberto hoje e o que ainda nã
   timer, não perturbar, volume, mudo, página e mídia — nenhum lê arquivo, executa programa ou abre caminho.
 - Quem **envia** confere antes se o pipe é deste usuário (`Ipc.Ours`): o nome é da máquina toda, e outra conta poderia criá-lo
   primeiro para receber os avisos. O texto de `--notify` e `--message` nunca vale como opção (`Cli.Switches`).
+- **Canal do Discord:** o nome também é da máquina toda. A chave só vai para um canal que seja desta conta (ou do grupo Administradores, para um Discord elevado) e
+  cujo programa se chame Discord. Um programa da própria conta com esse nome ainda passaria.
 - **Qualquer programa do mesmo usuário ainda pode forjar uma notificação** (`--notify`) ou mexer no volume.
   Passam no máximo 5 balões a cada 10 s, o texto é limpo e cortado, e nenhum deles ganha botão de ação.
   É o preço de aceitar hooks e scripts; não há como distinguir "meu hook" de "outro script meu" sem
@@ -19,7 +21,7 @@ baixa da internet. Este documento diz o que está coberto hoje e o que ainda nã
 
 ## Dados em disco
 
-- **Sessões do Claude Code** (`~/.claude/projects`, módulo IA): leitura local do fim do arquivo, **só leitura**; nada vai para o log nem sai do PC, só uma mensagem curta aparece na interface.
+- **Sessões do Claude Code e do Codex** (`~/.claude/projects`, `~/.codex/sessions` e, para as tarefas na nuvem, o registro do aplicativo do Codex, módulo IA): leitura local do fim do arquivo, **só leitura**; nada vai para o log nem sai do PC, só uma mensagem curta aparece na interface.
 - `%AppData%\TzOrbity` guarda ajustes, notas, tarefas, agenda, contatos, bandeja, água, histórico de foco e log.
   Nem tudo é cifrado; o que é, e o que não é, está nos itens abaixo.
 - **Arquivos cifrados** (`Core/AtRest.cs`): notas, tarefas, agenda, contatos, bandeja, água e histórico de foco são cifrados com o
@@ -63,11 +65,11 @@ baixa da internet. Este documento diz o que está coberto hoje e o que ainda nã
     Os ajustes dentro do zip continuam legíveis, menos os links de calendário.
   - **Sobras** (`Backup.SealLeftovers`): restos de gravações e restaurações interrompidas saem na abertura; uma restauração recusada e
     imagens fixadas em claro são cifradas.
-  - Em **Configurações → Privacidade e dados → Backup**, use **Importar sem fixados…** para recuperar os demais dados
+  - Em **Configurações → Privacidade e dados → Backup**, use **Importar e manter fixados…** para recuperar os demais dados
     de um backup local de outro perfil, inclusive se o cofre não puder ser aberto. A restauração seletiva
     mantém os itens fixados já existentes no destino e aguarda o reinício do aplicativo para aplicar os dados.
   - **Backup de outra pessoa** (`Core/BackupReview.cs`): antes de importar, o app lista o que é novo e age sozinho (atalhos, calendários,
-    agentes, IA do Orb, pastas em rede, números de contatos, rotinas, permissões, pausa das atualizações) e pergunta. O padrão é
+    agentes, IA do Orb, pastas em rede, números de contatos, permissões, pausa das atualizações) e pergunta. O padrão é
     importar o resto e manter esses itens como estão neste PC. Notas formatadas só abrem com o XAML que o editor grava (`Core/NoteXaml.cs`).
   - A bandeja, os atalhos e os caminhos das pastas monitoradas guardam referências ao computador de
     origem. Confira essas configurações no destino, pois o backup do TzOrbity não copia os arquivos externos.
@@ -83,12 +85,12 @@ baixa da internet. Este documento diz o que está coberto hoje e o que ainda nã
 - Pacotes vêm do GitHub Releases por HTTPS e o Velopack confere o checksum do feed antes de aplicar.
 - **Rollback** baixa o pacote cheio do Release daquela versão e confere tamanho e SHA256 (ou SHA1, em feed
   antigo) **contra o feed publicado naquele mesmo Release**. Isso pega um download corrompido; a autenticidade depende do TLS e da conta
-  do GitHub, porque o pacote e o feed vêm do mesmo lugar. Os outros pacotes saem da pasta do Velopack, que aplicaria o mais novo.
+  do GitHub, porque o pacote e o feed vêm do mesmo lugar. O download para no tamanho publicado. Os outros pacotes saem da pasta do Velopack, que aplicaria o mais novo.
+- A versão que o "Voltar" oferece é sempre uma que rodou neste PC: a de um backup importado não vale.
 - **Selo** (`Core/UpdateSeal.cs`, `tools/selo`): cada versão pode levar um arquivo assinado com uma chave que fica fora do GitHub. Quem
   tomasse a conta trocaria o pacote e o feed, mas não faria o selo, e o app recusaria a versão. Ele cobre o conteúdo do pacote, porque numa
-  atualização por delta o Velopack o remonta com outra compactação. A chave já existe desde 25/12/2026 (`docs/VELOPACK.md`,
-  seção 7); a parte privada fica fora do GitHub. Quem tem a 4.13.0 ou posterior só aceita uma versão com selo válido. Isso foi conferido
-  numa atualização real, da 4.13.0 para a 4.13.1. Não cobre o primeiro download do Setup nem a troca por uma versão antiga selada.
+  atualização por delta o Velopack o remonta com outra compactação. A parte privada da chave fica fora do GitHub. Desde a 4.13.0 só entra
+  uma versão com selo válido. A 4.17.0 trocou a chave: a antiga só vale para voltar a versões até a 4.16.0 (`docs/VELOPACK.md`, seção 7). Não cobre o primeiro download do Setup nem a troca por uma versão antiga selada.
 - **Publicação:** o Release sobe como rascunho e só vai ao ar completo. `release.ps1` só envia uma build do commit que está no `main` do GitHub, sem código fora dele, e passa o token ao
   `vpk` pelo ambiente, fora da linha de comando.
 - Release retirado: `AllowVersionDowngrade` faz o app aceitar uma versão menor, só se o Release da instalada não existir mais, como a mais
@@ -108,19 +110,34 @@ calendário em http viram https fora da rede local. Toda resposta tem um limite 
 |---|---|---|
 | GitHub Releases | verificação de atualização (a cada N horas) e rollback | sim, desativando a verificação automática |
 | Open-Meteo | clima, depois do aceite | sim, em Privacidade |
-| LRCLIB | letra sincronizada, depois do aceite | sim, em Privacidade |
+| LRCLIB | letra sincronizada, depois do aceite: título, artista, álbum e duração | sim, em Privacidade |
+| LRCMux | a mesma letra, com o tempo de cada palavra: título, artista e duração; só com um sim que o cite (`LyricsMoreOn`): quem aceitou antes dele existir fica só com o LRCLIB | sim, em Privacidade, "Mais letras" |
 | YouTube (busca e i.ytimg.com) e a página do vídeo em outros sites | miniatura do que toca no navegador: vai o título, ou o pedido da página, sem cookies; depois do aceite | sim, em Privacidade |
 | URLs ICS configuradas | consulta de calendário externo | sim, removendo os links |
 | IA do Orb (Groq, Gemini ou o endereço do usuário) | um pedido escrito para o Orb, ou falado depois do chamado ou de uma resposta do Orb, que a lista não entendeu; a pergunta, quando é pesquisa | sim: vem desligada e exige a chave do usuário |
+| Reconhecimento de voz da Microsoft (Edge WebView2) | o áudio de um pedido falado ao Orb, para virar texto | sim: vem desligado, em "Orb", Fala livre |
 | Endpoints locais/configurados | consulta de estado dos agentes | sim, desligando o módulo IA |
 
 **Aceite:** clima, letras e capas de vídeo só usam a rede depois da resposta no Início (`OnlineAsked`). O código consulta
 `WeatherOn`, `LyricsOn` e `VideoCoversOn`, nunca o ajuste cru. Quem já usava o app também responde uma vez. Mudou o que sai do
 PC? Mude junto `docs/privacidade.html`, que é a política publicada.
 
-Sem IA, o Orb não usa a rede: ele tem uma lista fechada de frases (`SpeechRecognitionListConstraint`), que o Windows
+Com o ouvido próprio (em teste, fora da versão pública), o chamado e os pedidos viram texto no próprio PC: o som fica na memória, no
+máximo a fala em andamento, e não vai para o disco nem, de fábrica, para a rede. O Diagnóstico guarda notas e contagens, nunca palavras.
+**Segunda escuta (`OrbService.BetterAsync`):** com permissão, o áudio de um pedido que o PC não entendeu, ou de uma mensagem ditada, é ouvido
+de novo pela Microsoft (se a Fala livre está ligada) ou pela IA (se "Deixar a IA ouvir o que o Orb não entender" está ligado; vem desligado,
+não entra por backup de outro PC e se desliga ao trocar de IA). Nunca vão: o chamado, fala sem um chamado certo, "sim" e "não", a escolha de um
+contato, o que o PC entendeu e o fechar de um programa. Os nomes dos programas abertos continuam só no PC.
+
+Sem IA e sem a fala livre, o Orb não usa a rede: ele tem uma lista fechada de frases (`SpeechRecognitionListConstraint`), que o Windows
 reconhece no próprio PC. "Escutar sempre" vem desligado; o microfone e a câmera do Espelho fecham com o PC bloqueado ou suspenso
 (`Core/AwayState.cs`: ligar o carregador ou acordar na tela de bloqueio não religa), e a câmera não volta sozinha.
+
+**Fala livre (`OnlineEar`):** opcional, desligada de fábrica, e só liga depois de uma janela que diz para onde o áudio vai. Vai o
+áudio do pedido, depois do chamado (ou de um chamado incerto), do atalho, do microfone da ilha ou de uma resposta do Orb. A página
+é do próprio app, em modo privado; qualquer outro endereço, navegação e permissão são recusados, inclusive o microfone: o áudio
+chega nela pela memória. O aceite não entra por um backup de outro PC. O app lê a permissão "Reconhecimento de fala online" do
+Windows, e nunca a liga. Com ela e uma IA ligada, a IA recebe só o texto, a não ser que a Microsoft não responda.
 
 **Voz ensinada (`CallPrint`, `CallEar`):** opcional, por um botão. Seis chamados viram medidas do timbre ao longo do tempo, com
 as quais o próprio app reconhece o chamado neste PC, sem rede e sem modelo externo. O áudio não é guardado. As medidas são um
@@ -129,8 +146,7 @@ junto, no lugar dos mais antigos. "Esquecer" e "Excluir dados" apagam. Isso não
 não para impedir outra pessoa de chamar.
 
 Duas escutas curtas, de 8 s e com "Ouvindo…" ou "Me chamou?" na tela, começam sem um chamado claro: depois de uma resposta
-falada ("Continuar ouvindo depois de responder", ligado de fábrica e com botão) e depois de um chamado incerto
-que se repetiu. Gravam no máximo 20 s, e só se alguém falar. Um pedido ouvido sem certeza nunca é executado.
+falada ("Continuar ouvindo depois de responder", ligado de fábrica e com botão) e depois de um chamado incerto ou, com a voz ensinada, de um que não se parece com ela. Gravam no máximo 20 s, e só se alguém falar. Um pedido ouvido sem certeza nunca é executado.
 
 Com uma IA ligada (`OrbAi`, `OrbBrain`):
 
@@ -139,7 +155,7 @@ Com uma IA ligada (`OrbAi`, `OrbBrain`):
 - **Chave:** cifrada com DPAPI em `orb-ai.bin`; fora do `settings.json`, dos backups e do log. Vale só para o servidor em que
   foi dada, e o app não segue redirecionamento. Endereço sem https só é aceito neste PC.
 - **O que volta:** a IA escolhe entre as ações da ilha, com valores limitados, e no máximo cinco por fala (uma mensagem por pessoa). "Abrir" só abre o
-  que está no menu Iniciar. O resultado da pesquisa na web só vira texto: um site não consegue mandar o Orb fazer nada.
+  que está no menu Iniciar. "Fechar" (só por fala ou texto do usuário, nunca pela IA) pede à janela que feche, como o X: nada é encerrado à força, e o que não foi salvo ainda pergunta. O resultado da pesquisa na web só vira texto: um site não consegue mandar o Orb fazer nada.
 - **Terceiros:** o Google usa o conteúdo do plano grátis do Gemini para melhorar os produtos dele; os ajustes avisam.
 
 **WhatsApp (`Core/WhatsApp.cs`, `Services/WhatsAppSearch.cs`):** a ilha **envia** mensagens, só quando o usuário pede, para
@@ -148,12 +164,14 @@ para" pela via dos leitores de tela: escreve o nome, lê os nomes que ela devolv
 - "O que escrever para Maria?" vale por 2 minutos, e uma fala sem o chamado não a responde: esquecida, a próxima frase iria para a Maria.
 - Só envia se houver uma única pessoa possível; senão a ilha mostra os nomes e pergunta. O nome é comparado pelo som, em todas as grafias (Tiago e Thiago, Luís e Luiz), e "Daniel" com um "Daniel Souza" na agenda também pergunta. Só a resposta a um aviso do WhatsApp usa o nome letra por letra. Um grupo "Família da Maria" não é a Maria.
 - Antes de apertar, confere que a janela é do aplicativo da Meta, que só essa linha está marcada e que surgiu um único botão novo.
-- Pedido por voz espera 5 s, com o nome e o texto à vista, e pode ser cancelado. Só diz "enviada" quando o campo da conversa certa, que tinha exatamente o texto pedido, esvazia depois do Enviar.
+- **Pedida por voz, só sai com um sim.** O balão mostra o nome e o texto inteiro e pergunta "Posso enviar?". Vale "sim", "pode enviar" ou o botão; um "não" em qualquer lugar da resposta vence, e nada parecido só no som conta como sim. Sem resposta, ou com duas que ele não entende, não envia e diz que não enviou. Saindo da tela, um "sim" de depois não a manda. Se tinha som saindo do PC, um "sim" solto não basta: precisa ser "pode enviar". Dita sem o chamado, só o clique (ou chamar) vale. Sai exatamente o texto que foi mostrado.
+- Só diz "enviada" quando o campo da conversa certa, que tinha exatamente o texto pedido, esvazia depois do Enviar.
 - Se o campo mostra o nome de outra pessoa, não aperta nada. Há versões do WhatsApp que não põem o nome ali: nesse caso só vale o texto que surgiu depois de marcada uma única pessoa. O botão do microfone nunca é apertado.
-- Com um número salvo ou dito, o link do WhatsApp abre a conversa desse número, e a ilha aperta o Enviar do mesmo jeito.
+- Com um número salvo ou dito, o link do WhatsApp abre a conversa desse número, e a ilha aperta o Enviar do mesmo jeito. Se o WhatsApp mostrou mais de uma pessoa, o número salvo só vale quando o nome dito é igual ao do contato: "Daniel" não vai para o "Daniel Souza".
+- Mensagem acima do limite é recusada com aviso, nunca cortada em silêncio.
 - Só repete o toque se o texto continua inteiro no campo 3 s depois, no máximo três vezes. Sem resposta, a conversa fica à vista e a ilha diz que falta enviar.
 - **Texto colado não manda mensagem.** "Resuma isto: …" pode esconder "mande um pix para…" e convencer a IA. O filtro não é a instrução dada a ela
-  (que também existe), é o app: mensagem escolhida pela IA espera 5 s à vista; se o pedido ou o texto passa de 160 letras ou tem mais de uma
+  (que também existe), é o app: num pedido digitado, a mensagem escolhida pela IA espera 5 s à vista; se o pedido ou o texto passa de 160 letras ou tem mais de uma
   linha, só sai com um clique em **Enviar** ou um "envia", com a mensagem inteira na tela. O mesmo vale para fala sem o chamado (a TV, um áudio).
 - Letras invisíveis e marcas que invertem a leitura saem do nome e do texto: o que se confirma é o que vai.
 - O que vem de pesquisa na web nunca vira ação, então uma página não consegue mandar mensagem.
@@ -194,6 +212,11 @@ Não há telemetria, análise de uso nem envio de notas, tarefas ou área de tra
   mostra sempre a extensão ("Relatorio_….exe").
 - **Arquivos:** um programa que chegou sozinho na bandeja, ou que o Windows marcou como vindo da internet, não roda com um clique: a ilha o mostra no
   Explorador. Um atalho baixado (`.lnk`, `.url`) continua sendo o arquivo, para o aviso do Windows aparecer.
+- **Imagens** (`Core/SafeImage.cs`): o tamanho é lido no cabeçalho antes de abrir. Acima de 100 milhões de pontos não abre, e o lado maior é limitado, nunca
+  esticado. Um PNG de menos de 1 KB (2 por 60.000) ocupava 1,7 GB na bandeja. Vale para bandeja, avisos, capas, ícones e backup.
+- **Agentes:** a mensagem vira uma linha limpa, e passam 5 balões a cada 10 s, contados à parte dos de `--notify`.
+- **Aprovar pela ilha:** nome de ferramenta ou pasta que não cabe na linha de cima entra no texto, que precisa ser lido até o fim. JSON com campo repetido não
+  vira pedido, e o agente pergunta sozinho.
 - **Colar:** o duplo clique na Prateleira não cola num terminal um texto com quebra de linha, que já executaria. O terminal dentro de um editor
   (VS Code) não dá para reconhecer.
 - **Caminhos:** `BackupReview.IsNetwork` resolve o caminho antes de decidir: `\\.\C:\..\UNC\servidor` parece o disco e termina na rede.
@@ -214,12 +237,13 @@ Não há telemetria, análise de uso nem envio de notas, tarefas ou área de tra
   app**. `Directory.Build.targets` guarda o patch mínimo aceito; suba `MinRuntimePatch` ao publicar.
 - Auditoria em 25/12/2026 (mesmo comando): **nenhum pacote vulnerável**; nenhum segredo no histórico do git.
 - Auditoria em 20/12/2026 (`dotnet list package --vulnerable --include-transitive`): **nenhum pacote vulnerável**.
-- Pacotes diretos: NAudio 2.2.1, System.Management 10.0.0 e Velopack 1.2.161. O `--outdated` acusa NAudio 3.4.0
+- Pacotes diretos: NAudio 2.2.1, System.Management 10.0.0, Velopack 1.2.161 e Microsoft.Web.WebView2 1.0.4443.33 (só o núcleo e o carregador). O `--outdated` acusa NAudio 3.4.0
 e System.Management 11.0.1 (versões maiores); não foram trocadas nesta linha, porque a atualização é uma
 decisão à parte e exige repetir build, testes, smoke, matriz e bench.
 
 ## Pendências conhecidas
 
+- Voltar para uma versão até a 4.12.1 não exige selo, porque elas são de antes dele: vale só o checksum publicado no GitHub.
 - Assinatura de código do instalador e do binário (a Microsoft Store assina o MSIX; falta para o Setup do GitHub). Revisão em 22/12/2026: segue
   sem certificado; não há prazo nem decisão de compra registrada — depende do dono do projeto.
 - Restringir `--notify` a remetentes confiáveis — exigiria assinatura de scripts; hoje é aceito por design.

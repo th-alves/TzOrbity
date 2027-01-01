@@ -194,11 +194,34 @@ internal static class ShortcutBook
         return ("zap", K.Accent);
     }
 
-    public static void Run(ShortcutItem s)
+    /// <summary>
+    /// O "calc" do Windows só chama a Calculadora da Store. Sem ela (Windows enxuto), o sistema mostraria um erro: abre a
+    /// clássica, se houver. Null = não há calculadora nenhuma.
+    /// </summary>
+    internal static string? Calculator(string command, Func<bool> store, Func<string, bool> exists)
+    {
+        string file = Path.GetFileNameWithoutExtension(command);
+        if (!file.Equals("calc", StringComparison.OrdinalIgnoreCase) || store()) return command;
+        string classic = Path.Combine(Environment.SystemDirectory, "win32calc.exe");
+        return exists(classic) ? classic : null;
+    }
+
+    static bool StoreCalculator()
+    {
+        try { return new Windows.Management.Deployment.PackageManager().FindPackagesForUser("", "Microsoft.WindowsCalculator_8wekyb3d8bbwe").Any(); }
+        catch (Exception e) { Log.Write(e); return true; }   // sem resposta: deixa o Windows decidir
+    }
+
+    /// <summary>Falso quando não abriu; o motivo já foi avisado.</summary>
+    public static bool Run(ShortcutItem s)
     {
         try
         {
-            string command = Clean(s.Command);
+            if (Calculator(Clean(s.Command), StoreCalculator, File.Exists) is not { } command)
+            {
+                Hub.Notify("Atalhos", "Calculadora não instalada", "Este Windows não tem a Calculadora. Ela é grátis na Microsoft Store.", false);
+                return false;
+            }
             // O Explorador abre os itens do menu Iniciar, inclusive os da Store.
             var start = command.StartsWith(AppsFolder, StringComparison.OrdinalIgnoreCase)
                 ? new ProcessStartInfo(Native.Explorer) { ArgumentList = { command } }
@@ -206,7 +229,8 @@ internal static class ShortcutBook
             // Jogos procuram os próprios arquivos na pasta de onde são abertos.
             if (IsLocal(command) && command.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && Path.GetDirectoryName(command) is { } dir) start.WorkingDirectory = dir;
             Process.Start(start)?.Dispose();
+            return true;
         }
-        catch (Exception e) { Hub.Notify("Atalhos", "Não foi possível abrir", s.Name + ": " + e.Message, false); }
+        catch (Exception e) { Hub.Notify("Atalhos", "Não foi possível abrir", s.Name + ": " + e.Message, false); return false; }
     }
 }

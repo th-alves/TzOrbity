@@ -210,6 +210,8 @@ internal sealed class WidgetTray
         {
             var card = new Entry(item);
             card.Button.Click += (_, _) => _toggle(item.Id);
+            // Clique duplo, por hábito: o segundo tirava o que o primeiro tinha acabado de pôr.
+            card.Button.PreviewMouseLeftButtonDown += (_, e) => { if (e.ClickCount > 1) e.Handled = true; };
             _cards.Add(card);
             _grid.Children.Add(card.Button);
         }

@@ -2,222 +2,29 @@ using System.Windows.Automation;
 
 namespace TzOrbity;
 
-/// <summary>Grupo CONTEÚDO: módulos, foco, mídia, notificações e integrações.</summary>
+/// <summary>Grupo CONTEÚDO: seções, foco, mídia, notificações e integrações.</summary>
 sealed partial class SettingsPage
 {
-    // ---------------- Módulos ----------------
+    // ---------------- Seções ----------------
 
-    static readonly DragGroup ModuleDrag = new("TzOrbity.Module", Modules.Order, Modules.Commit, Modules.MoveTo, Modules.Move,
-        "cima", "baixo", "o topo");
+    /// <summary>A página do quadro; os testes e o --shot mexem nele por aqui.</summary>
+    internal SectionsBoard? Board { get; private set; }
 
     public void ModulesPage()
     {
-        var section = Section("Ordem e módulos");
-        var preview = new WrapPanel();
-        var caption = K.T("Prévia da barra", 12, K.Label, true);
-        caption.Margin = new Thickness(0, 0, 0, 8);
-        var bar = new StackPanel();
-        bar.Children.Add(caption);
-        bar.Children.Add(preview);
         string names = string.Join(" ", Modules.All.Select(m => Modules.Title(m.Id)));
-        Row(section, "", keys: "barra ícones prévia " + names, searchTitle: "Prévia da barra").Below(bar);
-
-        var tiles = new Grid { Margin = new Thickness(-4, 0, -4, 0) };
-        var list = Row(section, "Módulos na barra",
-            "Arraste para ordenar, ou use o botão direito e as setas do teclado. Desligados não gastam CPU nem memória.",
-            null, "arrastar ordem câmera espelho voz " + names);
-        list.Below(tiles);
-
-        // "Desfazer": o gesto já terminou, então a volta precisa de um botão.
-        Action? undo = null;
-        var message = K.T("", 12, K.Label);
-        message.VerticalAlignment = VerticalAlignment.Center;
-        message.Margin = new Thickness(0, 0, 12, 0);
-        AutomationProperties.SetLiveSetting(message, AutomationLiveSetting.Polite);
-        var undoRow = new StackPanel { Orientation = Orientation.Horizontal, Visibility = Visibility.Collapsed };
-        undoRow.Children.Add(message);
-        undoRow.Children.Add(SettingsUi.MakeButton("Desfazer", () =>
-        {
-            undoRow.Visibility = Visibility.Collapsed;
-            if (!Dead) undo?.Invoke();
-        }));
-        list.Below(undoRow);
-        void ShowUndo(string text, Action back)
-        {
-            message.Text = text;
-            undo = back;
-            undoRow.Visibility = Visibility.Visible;
-        }
-
-        string drawn = "";
-        string Signature() => string.Join(",", Modules.Order().Select(id => id + (S.IsOn(id) ? "+" : "-")));
-        void Preview()
-        {
-            preview.Children.Clear();
-            var on = Modules.Order().Where(S.IsOn).ToList();
-            if (on.Count == 0) preview.Children.Add(K.T("Nenhum módulo ligado: a barra da ilha fica só com a engrenagem.", 12, K.Label));
-            foreach (var id in on) preview.Children.Add(ModuleChip(id));
-        }
-        void Fill()
-        {
-            if (Dead) return;
-            string now = Signature();
-            if (now == drawn) return;
-            drawn = now;
-            // Mover pelo teclado mantém o foco no cartão movido.
-            string? focused = tiles.IsKeyboardFocusWithin ? FocusedModule() : null;
-            Preview();
-            FillTwoColumns(tiles, Modules.Order().ToList(), id => ModuleTile(id, Fill, () => { drawn = Signature(); Preview(); }));
-            if (focused == null) return;
-            tiles.UpdateLayout();
-            tiles.Children.OfType<FrameworkElement>().FirstOrDefault(c => (string)c.Tag == focused)?.Focus();
-        }
-        static string? FocusedModule()
-        {
-            for (var d = Keyboard.FocusedElement as DependencyObject; d != null; d = VisualTreeHelper.GetParent(d))
-                if (d is Border { Tag: string id }) return id;
-            return null;
-        }
-        _syncs.Add(Fill);
-
-        // Só com a página na árvore: o DragList procura o ScrollViewer no momento em que é ligado.
-        bool attached = false;
-        tiles.Loaded += (_, _) =>
-        {
-            if (attached) return;
-            attached = true;
-            DragList.Attach(tiles, ModuleDrag, false, DragList.Tint, Fill,
-                before => ShowUndo("Ordem da barra alterada.", () => { ModuleDrag.Commit(before); Fill(); }));
-        };
-
-        Row(section, "Restaurar ordem padrão", "Os módulos ligados continuam ligados.", SettingsUi.MakeButton("Restaurar", () =>
-        {
-            var before = Modules.Order().ToList();
-            S.NavOrder = Modules.All.Select(m => m.Id).ToList();
-            Changed(SettingsChange.Modules);
-            ShowUndo("Ordem padrão restaurada.", () => { ModuleDrag.Commit(before); Fill(); });
-        }), "barra voltar");
-    }
-
-    static FrameworkElement ModuleGlyph(string id, double size, Brush tone)
-        => id == "ai" ? Brand.Sparkle(size, tone) : Ico.Module(id, size, tone, 1.7);
-
-    static Border ModuleChip(string id)
-    {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        row.Children.Add(ModuleGlyph(id, 12, K.Label).Vc());
-        var name = K.Lbl(Modules.Title(id), 12, K.Label, true);
-        name.Margin = new Thickness(6, 0, 0, 0);
-        row.Children.Add(name);
-        return new Border
-        {
-            Height = 26, Background = K.Raised, BorderBrush = K.Stroke, BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8), Padding = new Thickness(9, 0, 10, 0), Margin = new Thickness(0, 0, 6, 6), Child = row
-        };
-    }
-
-    /// <summary>Duas colunas iguais; a célula sozinha na última linha ocupa as duas.</summary>
-    static void FillTwoColumns(Grid g, IReadOnlyList<string> ids, Func<string, FrameworkElement> make)
-    {
-        g.Children.Clear();
-        g.ColumnDefinitions.Clear();
-        g.RowDefinitions.Clear();
-        for (int c = 0; c < 2; c++) g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        for (int r = 0; r < (ids.Count + 1) / 2; r++) g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        for (int i = 0; i < ids.Count; i++)
-        {
-            var el = make(ids[i]);
-            Grid.SetRow(el, i / 2);
-            Grid.SetColumn(el, i % 2);
-            if (i == ids.Count - 1 && ids.Count % 2 == 1) Grid.SetColumnSpan(el, 2);
-            g.Children.Add(el);
-        }
-    }
-
-    /// <summary>
-    /// Cartão arrastável de um módulo: alça, ícone, nome e interruptor. Quem aceita o drop é a lista
-    /// (<see cref="DragList"/>), não o cartão. Desligado, continua no lugar para não pular ao ser religado.
-    /// </summary>
-    Border ModuleTile(string id, Action refresh, Action toggled)
-    {
-        string title = Modules.Title(id);
-        var g = K.Cols("auto", "auto", "*", "auto");
-        var grip = Ico.Make("grip", 14, K.Faint, 2).M(0, 0, 8, 0).Vc();
-        grip.Cursor = Cursors.SizeAll;
-        grip.ToolTip = "Arraste para mudar a ordem";
-        var badge = new Border
-        {
-            Width = 24, Height = 24, CornerRadius = new CornerRadius(8), Background = K.CardStrong,
-            Margin = new Thickness(0, 0, 10, 0), Child = ModuleGlyph(id, 15, K.Fg)
-        };
-        var name = K.T(title, 12.8, K.Fg, true);
-        name.TextTrimming = TextTrimming.CharacterEllipsis;
-        name.VerticalAlignment = VerticalAlignment.Center;
-        name.ToolTip = title;
-        var sw = new SwitchToggle { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }.Named(title);
-        sw.SnapTo(S.IsOn(id));
-        var tile = new Border
-        {
-            Height = 40, CornerRadius = new CornerRadius(12), BorderBrush = K.Stroke, BorderThickness = new Thickness(1),
-            Padding = new Thickness(10, 0, 10, 0), Margin = new Thickness(4), Cursor = Cursors.Hand, Tag = id
-        };
-        g.Children.Add(grip);
-        g.Children.Add(badge.At(col: 1));
-        g.Children.Add(name.At(col: 2));
-        g.Children.Add(sw.At(col: 3));
-        tile.Child = g;
-
-        void Paint()
-        {
-            tile.Background = sw.IsOn ? K.Raised : K.Bg;
-            name.Foreground = sw.IsOn ? K.Fg : K.Muted;
-        }
-        Paint();
-        sw.Toggled += on =>
-        {
-            S.Modules[id] = on;
-            Paint();
-            toggled();
-            Changed(SettingsChange.Modules);
-        };
-
-        DragList.DragSource(tile, ModuleDrag, id, src => Inside<SwitchToggle>(src));
-        tile.Focusable = true;
-        tile.FocusVisualStyle = K.Ring;
-        AutomationProperties.SetName(tile, title);
-        tile.IsKeyboardFocusedChanged += (_, _) => DragList.Tint(tile, tile.IsKeyboardFocused);
-        tile.KeyDown += (_, e) =>
-        {
-            int step = e.Key is Key.Up or Key.Left ? -1 : e.Key is Key.Down or Key.Right ? +1 : 0;
-            if (step == 0) return;
-            e.Handled = true;
-            ModuleDrag.Move(id, step);
-            tile.Dispatcher.BeginInvoke(() => refresh());
-        };
-
-        var menu = new ContextMenu();
-        menu.Items.Add(Item("Mover para " + ModuleDrag.Up, () => { ModuleDrag.Move(id, -1); refresh(); }));
-        menu.Items.Add(Item("Mover para " + ModuleDrag.Down, () => { ModuleDrag.Move(id, +1); refresh(); }));
-        menu.Items.Add(new Separator());
-        menu.Items.Add(Item("Mover para " + ModuleDrag.First, () => { ModuleDrag.MoveTo(id, 0); refresh(); }));
-        tile.ContextMenu = menu;
-        return tile;
-    }
-
-    static MenuItem Item(string text, Action click)
-    {
-        var m = new MenuItem { Header = text };
-        m.Click += (_, _) => click();
-        return m;
-    }
-
-    /// <summary>O clique começou dentro de um controle com comportamento próprio?</summary>
-    static bool Inside<T>(object? source) where T : DependencyObject
-    {
-        for (var d = source as DependencyObject; d != null;
-             d = d is Visual ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d))
-            if (d is T) return true;
-        return false;
+        var entry = new SettingEntry(_def.Id, _def.Title, "Barra da ilha", "Seções na barra", "Ligue só as que você usa e arraste para mudar a ordem.",
+            "módulos arrastar ordem prévia restaurar padrão ocultar câmera espelho voz brilho tela bluetooth wi-fi wifi bateria microfone volume notas tarefas calendário copiar arquivos chuva sons " + names);
+        var row = new SettingsRow(entry, "", "", null, null);
+        row.Divider.Visibility = Visibility.Collapsed;
+        var board = Board = new SectionsBoard(() => Changed(SettingsChange.Modules), id => IslandWindow.Instance?.TryPage(id));
+        row.Children.Add(board);
+        Rows.Add(row);
+        Root.Children.Add(row);
+        HeaderAction = board.Restore;
+        _syncs.Add(board.Sync);
+        _show.Add(() => board.Live(true));
+        _hide.Add(() => { board.Cancel(); board.Live(false); });
     }
 
     // ---------------- Foco e timers ----------------
@@ -226,48 +33,39 @@ sealed partial class SettingsPage
     {
         var pomodoro = Section("Pomodoro");
         var d = new AppSettings();
-        Slider(pomodoro, "Foco", "", 5, 90, () => S.FocusMinutes, v => S.FocusMinutes = (int)v, d.FocusMinutes, "min",
+        Slider(pomodoro, "Foco", "Quanto dura cada período de concentração.", 5, 90, () => S.FocusMinutes, v => S.FocusMinutes = (int)v, d.FocusMinutes, "min",
             SettingsChange.Service, keys: "duração pomodoro");
-        Slider(pomodoro, "Pausa curta", "", 1, 30, () => S.ShortBreakMinutes, v => S.ShortBreakMinutes = (int)v, d.ShortBreakMinutes, "min",
+        Slider(pomodoro, "Pausa curta", "O descanso entre um foco e outro.", 1, 30, () => S.ShortBreakMinutes, v => S.ShortBreakMinutes = (int)v, d.ShortBreakMinutes, "min",
             SettingsChange.Service, keys: "duração pomodoro");
-        Slider(pomodoro, "Pausa longa", "", 5, 60, () => S.LongBreakMinutes, v => S.LongBreakMinutes = (int)v, d.LongBreakMinutes, "min",
+        Slider(pomodoro, "Pausa longa", "O descanso maior, depois de alguns focos.", 5, 60, () => S.LongBreakMinutes, v => S.LongBreakMinutes = (int)v, d.LongBreakMinutes, "min",
             SettingsChange.Service, keys: "duração pomodoro");
-        Slider(pomodoro, "Ciclos até a pausa longa", "", 2, 8, () => S.SessionsBeforeLongBreak, v => S.SessionsBeforeLongBreak = (int)v,
+        Slider(pomodoro, "Focos até a pausa longa", "Depois de quantos focos vem o descanso maior.", 2, 8, () => S.SessionsBeforeLongBreak, v => S.SessionsBeforeLongBreak = (int)v,
             d.SessionsBeforeLongBreak, "", SettingsChange.Service, keys: "sessões pomodoro");
-        Switch(pomodoro, "Avançar fase automaticamente", "A pausa e o próximo foco começam sozinhos.",
+        Switch(pomodoro, "Continuar sozinho", "A pausa e o próximo foco começam sem você precisar clicar.",
             () => S.AutoStartNextPhase, v => S.AutoStartNextPhase = v, SettingsChange.Service, "pomodoro");
 
-        var quiet = Section("Durante o foco");
-        Switch(quiet, "Não perturbar durante o foco",
-            "Os avisos ficam em Notificações e você recebe um resumo no fim. Alarmes do Timer e o fim do foco aparecem normalmente.",
-            () => S.FocusDnd, v => { S.FocusDnd = v; Hub.EvaluateDnd(); }, SettingsChange.Service, "silêncio dnd notificações");
     }
 
-    // ---------------- Mídia e som ----------------
+    // ---------------- Mídia ----------------
 
     public void MediaAndSound()
     {
         var media = Section("Mídia");
-        Switch(media, "Fundo com a arte do álbum", "A capa, desfocada, vira o fundo da página de Mídia.",
+        Switch(media, "Capa como fundo", "A capa da música vira o fundo da página Mídia, com as bordas borradas.",
             () => S.MediaBlurBackground, v => S.MediaBlurBackground = v, SettingsChange.Service, "capa desfoque vidro");
-        Switch(media, "Capa inteira", "Mostra a capa sem cortar; imagens altas ou muito largas ficam com faixas.",
+        Switch(media, "Capa inteira", "Mostra a imagem sem cortar. Podem sobrar faixas nas bordas.",
             () => S.CoverContain, v => S.CoverContain = v, SettingsChange.Service, "arte thumbnail");
-        Switch(media, "Cor da capa no espectro", "O espectro e a barra de progresso usam a cor da capa.",
-            () => S.DynamicCoverColor, v => S.DynamicCoverColor = v, SettingsChange.Service, "cor dinâmica");
-        Switch(media, "Letras sincronizadas",
-            "Busca no LRCLIB com a página de Mídia aberta. São enviados título, artista, álbum e duração da faixa.",
+        Switch(media, "Cores da capa nas ondas", "As ondas de som e a barra de progresso usam a cor da capa.",
+            () => S.DynamicCoverColor, v => S.DynamicCoverColor = v, SettingsChange.Service, "cor dinâmica espectro");
+        Switch(media, "Letras das músicas",
+            "A letra acompanha a música. Para buscar, o título, o artista, o álbum e a duração vão para o site LRCLIB.",
             () => S.LyricsOn, v => S.ChooseOnline(s => s.LyricsEnabled = v), SettingsChange.Service, "música lrclib internet");
+        Switch(media, "Mais letras",
+            "Procura também no site LRCMux, que tem mais músicas e acompanha palavra por palavra. Vão o título, o artista e a duração.",
+            () => S.LyricsMoreOn, v => S.ChooseOnline(s => { s.LyricsMoreEnabled = v; if (v) s.LyricsEnabled = true; }), SettingsChange.Service, "música lrcmux internet karaokê");
         Switch(media, "Capas de vídeo",
-            "Busca a miniatura do que toca no navegador. Vai o título para o YouTube, ou o endereço do vídeo para o site dele.",
+            "Mostra a imagem do vídeo que toca no navegador. Para isso, o título vai para o YouTube, ou o endereço do vídeo para o site dele.",
             () => S.VideoCoversOn, v => S.ChooseOnline(s => s.VideoCoversEnabled = v), SettingsChange.Service, "miniatura youtube internet");
-
-        var sound = Section("Sons");
-        Switch(sound, "Sons das notificações", "", () => S.SoundsEnabled, v => S.SoundsEnabled = v, SettingsChange.Service, "som áudio");
-        Slider(sound, "Volume", "", 5, 100, () => Math.Round(S.SoundVolume * 100), v => S.SoundVolume = v / 100,
-            Math.Round(new AppSettings().SoundVolume * 100), "%", SettingsChange.Service, keys: "som áudio", when: () => S.SoundsEnabled);
-        var test = Row(sound, "Testar som", "Toca o alarme no volume escolhido.",
-            SettingsUi.MakeButton("Tocar", () => { _win.Flush(); SoundFx.Alarm(); }), "som alarme volume");
-        _syncs.Add(() => test.SetActive(S.SoundsEnabled));
     }
 
     // ---------------- Notificações ----------------
@@ -275,21 +73,21 @@ sealed partial class SettingsPage
     public void Notifications()
     {
         var alerts = Section("Avisos");
-        Switch(alerts, "Mostrar avisos na ilha", "A ilha se abre um pouco quando algo chega.",
+        Switch(alerts, "Mostrar avisos na ilha", "A ilha cresce um pouco quando chega um aviso.",
             () => S.BannerEnabled, v => S.BannerEnabled = v, SettingsChange.Service, "banner notificação");
-        Slider(alerts, "Duração do aviso", "", 2, 12, () => S.BannerSeconds, v => S.BannerSeconds = v, new AppSettings().BannerSeconds, "s",
+        Slider(alerts, "Duração do aviso", "Quanto tempo ele fica na tela.", 2, 12, () => S.BannerSeconds, v => S.BannerSeconds = v, new AppSettings().BannerSeconds, "s",
             SettingsChange.Service, keys: "banner tempo", when: () => S.BannerEnabled, decimals: 1);
-        Switch(alerts, "Mostrar o conteúdo do aviso", "Desligado, o texto da mensagem não aparece na tela.",
+        Switch(alerts, "Mostrar o conteúdo do aviso", "Desligado, o texto das mensagens não aparece na tela.",
             () => S.NotificationPreview, v => S.NotificationPreview = v, SettingsChange.Service, "privacidade prévia");
         int sample = 0;
-        var see = Row(alerts, "Ver um exemplo", "Mostra na ilha recolhida um aviso de cada tipo, um por clique.",
+        var see = Row(alerts, "Ver um exemplo", "Mostra um aviso de exemplo. Cada clique mostra um tipo diferente.",
             SettingsUi.MakeButton("Mostrar", () => { _win.Flush(); Hub.Preview(Demo.Notice(sample++)); }), "testar notificação banner");
         _syncs.Add(() => see.SetActive(S.BannerEnabled));
 
         var clearChoices = AppSettings.InboxClearIntervals;
         string[] clearLabels = clearChoices.Select(x => x switch
         {
-            0 => "Desativada",
+            0 => "Nunca",
             60 => "1 hora",
             1440 => "1 dia",
             >= 60 => $"{x / 60} horas",
@@ -303,35 +101,43 @@ sealed partial class SettingsPage
             S.InboxAutoClearMinutes = clearChoices[i];
             Changed(SettingsChange.Service);
         };
-        Row(alerts, "Limpeza automática", "Cada aviso sai da ilha após o prazo escolhido, contado desde a chegada. Os avisos do Windows ficam como estão.",
+        Row(alerts, "Limpeza automática", "Os avisos somem da ilha depois desse tempo. No Windows eles continuam.",
             autoClear, "notificações inbox limpar apagar expirar antigos tempo minutos horas dia");
         _syncs.Add(SyncClear);
+
+        Action<string> cleared = _ => { };
+        Row(alerts, "Limpar avisos agora", "Apaga todos os avisos guardados na ilha.",
+            SettingsUi.MakeButton("Limpar", () => { Hub.ClearInbox(); cleared("Avisos apagados."); }), "notificações inbox apagar");
+        cleared = alerts.Status();
+
+        var sound = Section("Som dos avisos");
+        Switch(sound, "Tocar som nos avisos", "Vale também para o fim dos timers.", () => S.SoundsEnabled, v => S.SoundsEnabled = v, SettingsChange.Service, "som áudio");
+        Slider(sound, "Volume", "", 5, 100, () => Math.Round(S.SoundVolume * 100), v => S.SoundVolume = v / 100,
+            Math.Round(new AppSettings().SoundVolume * 100), "%", SettingsChange.Service, keys: "som áudio", when: () => S.SoundsEnabled);
+        var test = Row(sound, "Testar som", "Toca o som dos avisos no volume escolhido.",
+            SettingsUi.MakeButton("Tocar", () => { _win.Flush(); SoundFx.Alarm(); }), "som alarme volume");
+        _syncs.Add(() => test.SetActive(S.SoundsEnabled));
 
         var windows = Section("Windows");
         var listen = Switch(windows, "Receber avisos do Windows", "", () => S.ListenWindowsNotifications, v => S.ListenWindowsNotifications = v,
             SettingsChange.Service, "central de notificações");
-        void Status() => listen.SetHelp("Estado: " + Svc.WinNotifs.Status + (S.ListenWindowsNotifications && Hub.HoldReason() is { Length: > 0 } why ? $". Agora não aparecem: {why}." : ""));
+        Switch(windows, "Só a ilha avisa", "O Windows para de mostrar e tocar os avisos, para você não receber tudo em dobro. Ao fechar o TzOrbity, volta ao normal.",
+            () => S.OnlyIslandNotifies, v => S.AnswerAlerts(v), SettingsChange.Service, "duplicado balão windows duas vezes",
+            () => S.ListenWindowsNotifications && S.BannerEnabled);
+        void Status() => listen.SetHelp("Situação: " + Svc.WinNotifs.Status + (S.ListenWindowsNotifications && Hub.HoldReason() is { Length: > 0 } why ? $". Agora não aparecem: {why}." : ""));
         void Later() => listen.Dispatcher.BeginInvoke(() => Status());
         _syncs.Add(Status);
         _show.Add(() => { Svc.WinNotifs.StatusChanged += Later; Svc.Audio.MicChanged += Later; Hub.HeldChanged += Later; Status(); });
         _hide.Add(() => { Svc.WinNotifs.StatusChanged -= Later; Svc.Audio.MicChanged -= Later; Hub.HeldChanged -= Later; });
-        Row(windows, "Avisos do Windows", "Se um aplicativo não avisa aqui, veja se o Windows deixa ele avisar.",
-            SettingsUi.MakeButton("Abrir no Windows", () => { if (!Settings.Ephemeral) Process.Start(new ProcessStartInfo("ms-settings:notifications") { UseShellExecute = true })?.Dispose(); }), "permissão central");
+        Row(windows, "Falta o aviso de algum programa?", "Abra o Windows e veja se as notificações desse programa estão ligadas.",
+            SettingsUi.MakeButton("Abrir no Windows", () => { if (!Settings.Ephemeral) Process.Start(new ProcessStartInfo("ms-settings:notifications") { UseShellExecute = true })?.Dispose(); }), "permissão permissões central windows");
 
         var chat = Section("WhatsApp");
-        Switch(chat, "Responder pela ilha", "A ilha oferece uma resposta rápida. Após o envio, só o aviso respondido sai da lista.",
+        Switch(chat, "Responder pela ilha", "Responda a mensagem direto pela ilha. Depois de enviar, o aviso some.",
             () => S.ReplyWhatsApp, v => S.ReplyWhatsApp = v, SettingsChange.Service, "whatsapp mensagem resposta", () => S.ListenWindowsNotifications && S.BannerEnabled);
-        Switch(chat, "Orb curioso", "Ele espia a sua resposta e reage. É só na tela: o texto não é guardado nem enviado por ele.",
-            () => S.OrbSnoops, v => S.OrbSnoops = v, SettingsChange.Behavior, "orb bisbilhotar espiar animação resposta", () => S.ReplyWhatsApp && S.EyesEnabled);
         Row(chat, "Ver como fica", "Mostra uma mensagem de exemplo. Nada é enviado.",
             SettingsUi.MakeButton("Mostrar", () => { _win.Flush(); Hub.Preview(Demo.Message); }), "whatsapp testar exemplo");
 
-        var quiet = Section("Não perturbar");
-        Switch(quiet, "Enquanto o microfone estiver em uso",
-            "Em chamadas, os avisos ficam retidos e chegam num resumo. Depende de monitorar o microfone, em Privacidade e dados.",
-            () => S.MicDnd, v => { S.MicDnd = v; Hub.EvaluateDnd(); }, SettingsChange.Service, "reunião silêncio", () => S.MonitorMicrophone);
-        Row(quiet, "Durante o foco", "A opção fica junto do Pomodoro.",
-            SettingsUi.MakeButton("Abrir Foco e timers", () => _win.OpenPage("foco")), "pomodoro silêncio");
     }
 
     // ---------------- Integrações ----------------
@@ -341,10 +147,32 @@ sealed partial class SettingsPage
         CitySection();
 
         var calendars = Section("Calendários");
-        var ics = Field("Endereços de calendários, um por linha", () => string.Join("\n", S.IcsUrls.Where(u => !SealedList.Locked(u))),
+        var ics = Field("Seus calendários, um endereço por linha", () => string.Join("\n", S.IcsUrls.Where(u => !SealedList.Locked(u))),
             v => S.IcsUrls = v.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Concat(S.IcsUrls.Where(SealedList.Locked)).ToList(), multiline: true);
-        Row(calendars, "Endereços .ics", "Um endereço iCalendar por linha. Grava ao sair do campo. Fora da rede local, http vira https."
-            + (S.IcsUrls.Any(SealedList.Locked) ? " Um endereço guardado não abriu nesta conta do Windows: cole-o de novo." : ""), keys: "agenda ical google outlook").Below(ics);
+        Row(calendars, "Seus calendários", "Cole abaixo o endereço do calendário, um por linha. Ele começa com https e costuma terminar em .ics. Para achar:\n"
+            + "Google Agenda, no computador: Configurações, clique na sua agenda, \"Integrar agenda\" e copie o \"Endereço secreto no formato iCal\".\n"
+            + "Outlook na internet: Configurações, Calendário, \"Calendários compartilhados\", \"Publicar um calendário\" e copie o link ICS.\n"
+            + "Quem tem esse endereço vê sua agenda: não passe para ninguém."
+            + (S.IcsUrls.Any(SealedList.Locked) ? "\nUm endereço guardado não abriu nesta conta do Windows: cole-o de novo." : ""), keys: "agenda ical icalendar ics google outlook").Below(ics);
+
+        var discord = Section("Discord");
+        var join = SettingsUi.MakeButton("", () => { if (Svc.Discord.Linked) Svc.Discord.Disconnect(); else if (Svc.Discord.View.Phase is DiscordPhase.Asking or DiscordPhase.Connecting) Svc.Discord.Cancel(); else Svc.Discord.Connect(); });
+        var joined = Row(discord, "Conectar o Discord", "", join, "discord chamada call voz microfone streamkit desconectar conta");
+        void SyncDiscord()
+        {
+            if (Dead) { Svc.Discord.Changed -= SyncDiscord; return; }
+            var phase = Svc.Discord.View.Phase;
+            bool busy = phase is DiscordPhase.Asking or DiscordPhase.Connecting && !Svc.Discord.Linked;
+            SettingsUi.SetLabel(join, Svc.Discord.Linked ? "Desconectar" : busy ? "Cancelar" : phase == DiscordPhase.Expired ? "Conectar de novo" : "Conectar");
+            var (title, text, _, _) = DiscordPage.Say(phase, Svc.Discord.Linked);
+            joined.SetHelp(phase == DiscordPhase.Ready ? "Conectado. A ilha mostra quem está na chamada e quem está falando. Ela não ouve nem grava."
+                : phase == DiscordPhase.Off ? "Mostra quem está na sua chamada de voz e deixa silenciar o microfone pela ilha. O Discord pede a sua autorização em nome do StreamKit, uma ferramenta dele. A ilha não ouve nem grava. Não é uma integração oficial do Discord e pode parar de funcionar se ele mudar." : title + ". " + text,
+                phase is DiscordPhase.Blocked or DiscordPhase.Expired or DiscordPhase.Refused or DiscordPhase.Broken ? K.Orange : null);
+        }
+        Svc.Discord.Changed += SyncDiscord;
+        SyncDiscord();
+        Switch(discord, "Mostrar a chamada com a ilha fechada", "Sozinha, ela ocupa a ilha. Com música ou timer, aparece numa mini ilha ao lado.",
+            () => S.DiscordPill, v => S.DiscordPill = v, SettingsChange.Behavior, "discord chamada call pílula mini ilha recolhida");
 
         var agents = Section("Agentes de IA");
         var pick = new Dropdown("Agente para conectar") { Width = 200, VerticalAlignment = VerticalAlignment.Center };
@@ -362,7 +190,7 @@ sealed partial class SettingsPage
         var choice = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         choice.Children.Add(pick);
         choice.Children.Add(link);
-        linked = Row(agents, "Conectar um agente", "Claude Code, Codex ou Cursor: a ilha mostra quando trabalham e avisa quando terminam.", choice, "claude code codex openai cursor grok hooks permissão ia desconectar");
+        linked = Row(agents, "Conectar um agente", "Claude Code, Codex ou Cursor: a ilha mostra quando estão trabalhando e avisa quando terminam.", choice, "claude code codex openai cursor grok hooks permissão ia desconectar");
         pick.Picked += i => { agent = AgentHooks.All[i]; SyncAgents(); };
         void SyncAgents()
         {
@@ -375,19 +203,34 @@ sealed partial class SettingsPage
         }
         _syncs.Add(SyncAgents);   // também ao voltar para a janela, depois de aprovar no Codex
         SyncAgents();
+        const string approveWords = "aprovar recusar permitir permissão comando ilha claude codex opencode";
+        void Link(string title, string help, Func<bool> on, Func<bool, string?> set)
+        {
+            SettingsRow row = null!;
+            row = Switch(agents, title, help, on, v => { if (set(v) is { } problem) row.SetHelp(problem, K.Orange); }, SettingsChange.Behavior, approveWords);
+        }
+        Link("Aprovar pela ilha: Claude Code", "Quando ele pedir permissão, a ilha mostra o que ele quer fazer, com Permitir e Recusar. Sem resposta em 1 minuto, o pedido fica no próprio Claude Code.",
+            () => AgentHooks.ClaudeApproval.Connected(), v => AgentHooks.ClaudeApproval.Set(v));
+#if DEBUG
+        // Ainda não testado no Codex de verdade: só no ambiente de testes.
+        Link("Aprovar pela ilha: Codex", "Depois de ligar, abra o Codex, vá em Configurações, Hooks, e confie no TzOrbity.",
+            () => AgentHooks.CodexApproval.Connected(), v => AgentHooks.CodexApproval.Set(v));
+#endif
+        Link("Conectar o OpenCode", "A ilha mostra quando ele trabalha e deixa você permitir ou recusar. Feche e abra o OpenCode depois de ligar.",
+            OpenCodePlugin.Connected, OpenCodePlugin.Set);
         var endpoints = Field("Agentes de IA, um por linha no formato Nome|URL", () => string.Join("\n", S.Endpoints.Select(e => e.Name + "|" + e.Url)),
             v => S.Endpoints = v.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
                 .Select(l => l.Split('|', 2))
                 .Select(a => new EndpointItem { Name = a[0], Url = a.Length > 1 ? a[1] : a[0] }).ToList(), multiline: true);
-        Row(agents, "Endereços de agentes", "Ollama e LM Studio deste PC já aparecem sozinhos. Outros, um por linha, como: Sala|http://192.168.0.20:11434/v1/models",
-            keys: "ollama lm studio endpoint servidor ia").Below(endpoints);
+        Row(agents, "IA em outro computador (avançado)", "Só para quem roda uma IA em outra máquina. O Ollama e o LM Studio deste computador já aparecem sozinhos. Escreva um por linha: o nome, uma barra em pé e o endereço.\nExemplo: Sala|http://192.168.0.20:11434/v1/models",
+            keys: "endereços de agentes ollama lm studio endpoint servidor ia endereço").Below(endpoints);
 
-        var folders = Section("Pastas monitoradas");
+        var folders = Section("Pastas que a ilha acompanha");
         var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
-        Folder(folders, "Downloads", "Monitorar a pasta Downloads", () => S.WatchDownloads, v => S.WatchDownloads = v,
+        Folder(folders, "Downloads", "Acompanhar a pasta Downloads", () => S.WatchDownloads, v => S.WatchDownloads = v,
             () => S.DownloadsPath, v => S.DownloadsPath = v, Path.Combine(profile, "Downloads"));
-        Folder(folders, "Capturas", "Monitorar capturas de tela", () => S.WatchScreenshots, v => S.WatchScreenshots = v,
+        Folder(folders, "Capturas", "Acompanhar as capturas de tela", () => S.WatchScreenshots, v => S.WatchScreenshots = v,
             () => S.ScreenshotsPath, v => S.ScreenshotsPath = v, Path.Combine(pictures, "Screenshots"));
     }
 
@@ -406,13 +249,35 @@ sealed partial class SettingsPage
 
     // ---------------- E aí, Orb ----------------
 
+    void SpokenAnswers()
+    {
+        var aloud = Section("Voz do Orb");
+        const string keys = "voz falar responder alto som fala narrar orb feminina masculina volume";
+        bool On() => S.IsOn("orb") && S.OrbAloud;
+        Switch(aloud, "Responder com voz", "Quando você pede falando, o Orb responde falando. A voz é feita no seu computador, sem internet.",
+            () => S.OrbAloud, v => S.OrbAloud = v, SettingsChange.Behavior, keys, () => S.IsOn("orb"));
+        var pick = new Dropdown("Voz do Orb") { Width = 160, VerticalAlignment = VerticalAlignment.Center };
+        void Show() => pick.SetItems(OrbVoice.Names, Math.Clamp(S.OrbVoiceKind, 0, OrbVoice.Names.Length - 1), true);
+        Show();
+        void Hear() { _win.Flush(); _ = Svc.Orb.TryVoiceAsync(); }
+        pick.Picked += i => { S.OrbVoiceKind = i; Changed(SettingsChange.Behavior); Hear(); };
+        var hear = SettingsUi.MakeButton("Ouvir", Hear);
+        hear.Margin = new Thickness(8, 0, 0, 0);
+        var both = new StackPanel { Orientation = Orientation.Horizontal };
+        both.Children.Add(pick);
+        both.Children.Add(hear);
+        var row = Row(aloud, "Qual voz", "Escolha e ouça na hora.", both, keys);
+        _syncs.Add(() => { Show(); row.SetActive(On()); });
+        Slider(aloud, "Volume da voz", "", 10, 100, () => Math.Round(S.OrbVoiceVolume * 100), v => S.OrbVoiceVolume = v / 100, 80, "%", SettingsChange.Behavior, keys: keys, when: On);
+    }
+
     void OrbSettings()
     {
         var voice = Section("Ligar e ouvir");
         Switch(voice, "Orb ligado", "Desligado, ele some da ilha e não ouve nada.", () => S.IsOn("orb"), v => S.Modules["orb"] = v,
             SettingsChange.Modules, "orb assistente voz desligar desativar módulo");
         Switch(voice, "Escutar sempre",
-            "O microfone fica aberto esperando \"E aí, Orb\". O chamado é reconhecido neste PC. Desligado, o Orb só ouve quando você aperta o atalho.",
+            $"O microfone fica ligado esperando você dizer \"{OrbText.Call}\" (\"{OrbText.Lesson}\" também vale). Quem reconhece o chamado é o seu computador. Desligado, o Orb só ouve quando você aperta o atalho.",
             () => S.OrbAlways, v => S.OrbAlways = v, SettingsChange.Behavior, "voz fala microfone comando assistente", () => S.IsOn("orb"));
         const string teachKeys = "voz ensinar treinar chamado reconhecer microfone sozinho orb";
         var forget = SettingsUi.MakeButton("Esquecer", () => Svc.Orb.Unteach());
@@ -424,22 +289,28 @@ sealed partial class SettingsPage
         var own = Row(voice, "Sua voz", "", lesson, teachKeys);
         void Voice()
         {
-            bool on = S.IsOn("orb"), knows = Svc.Orb.Knows, busy = Svc.Orb.Teaching;
-            own.SetHelp(busy ? "Siga o que a ilha pede. Fale com a sala quieta."
-                : knows ? "O Orb conhece a sua voz e só atende a ela. Trocou de microfone ou ele não ouve o chamado? Ensine de novo. A lição é só do \"E aí, Orb\": os pedidos não precisam dela."
-                : "Diga \"E aí, Orb\" seis vezes, e ele passa a reconhecer você: ouve melhor e não ativa sozinho. Leva um minuto e nada sai deste PC. A lição é só do chamado: os pedidos não precisam dela.");
-            string act = busy ? "Parar" : knows ? "Ensinar de novo" : "Ensinar minha voz";
+            bool on = S.IsOn("orb"), knows = Svc.Orb.Knows, muddled = Svc.Orb.Muddled, busy = Svc.Orb.Teaching, alone = Svc.Orb.Alone;
+            own.SetHelp(alone ? "Não precisa ensinar nada: o Orb entende qualquer voz, sem internet. " + (S.OrbOnline ? "O áudio do que ele não entender, e das mensagens ditadas, vai para a Microsoft: é a fala livre, logo abaixo."
+                    : S.OrbAiListens && S.OrbAi.Length > 0 ? "O áudio do que ele não entender, e das mensagens ditadas, vai para a sua IA, como você deixou." : "O som não sai deste PC.")
+                : busy ? "Siga o que a ilha pede. Fale com a sala quieta."
+                : muddled ? $"A lição não ajudou neste microfone, e tudo bem: o Orb continua atendendo ao \"{OrbText.Call}\", de qualquer voz. Só ensine de novo se trocar de microfone."
+                : knows ? $"O Orb conhece o seu \"{OrbText.Lesson}\". Se ouvir essa frase e não tiver certeza de que é você, pergunta \"Me chamou?\" antes de fazer qualquer coisa. Trocou de microfone? Ensine de novo."
+                : $"Diga \"{OrbText.Lesson}\" seis vezes, e ele passa a ouvir melhor essa frase na sua voz. Leva um minuto e nada sai deste PC. A lição é só do chamado: os pedidos não precisam dela.");
+            string act = busy ? "Parar" : knows || muddled ? "Ensinar de novo" : "Ensinar minha voz";
             ((TextBlock)teach.Content).Text = act;
             FK.Accessible(teach, act);
             own.SetActive(on);
-            forget.Visibility = knows && !busy ? Visibility.Visible : Visibility.Collapsed;
+            teach.Visibility = alone ? Visibility.Collapsed : Visibility.Visible;
+            forget.Visibility = (knows || muddled) && !busy ? Visibility.Visible : Visibility.Collapsed;
         }
         _show.Add(() => { Svc.Orb.Changed += Voice; Voice(); });
         _hide.Add(() => Svc.Orb.Changed -= Voice);
         _syncs.Add(Voice);
         Switch(voice, "Continuar ouvindo depois de responder",
-            "Por uns 8 segundos dá para emendar outro pedido sem chamar de novo. A ilha mostra \"Ouvindo…\" enquanto isso.",
+            "Você tem uns 8 segundos para fazer outro pedido sem chamar de novo. Enquanto isso, a ilha mostra \"Ouvindo…\".",
             () => S.OrbFollow, v => S.OrbFollow = v, SettingsChange.Behavior, "voz fala microfone conversa seguida", () => S.IsOn("orb"));
+        FreeSpeech(voice);
+        if (OrbVoice.Here) SpokenAnswers();
         OrbAiRows(Section("Inteligência artificial"));
 
         var style = Section("Como o Orb escreve");
@@ -455,8 +326,14 @@ sealed partial class SettingsPage
         stop = Switch(style, "Sem ponto final", "", () => S.OrbNoStop, v => { S.OrbNoStop = v; Sample(); }, SettingsChange.Behavior, styleKeys, () => S.IsOn("orb"));
         Sample();
 
+        var ways = Section("Jeito do Orb");
+        Switch(ways, "Mini Orb", "O Orb fica encaixado embaixo da ilha quando ela está fechada. Precisa dos \"Olhos na ilha\", em Aparência.",
+            () => S.MiniOrbEnabled, v => S.MiniOrbEnabled = v, SettingsChange.Behavior, "orb esfera ilha recolhida fechada", () => S.IsOn("orb") && S.EyesEnabled);
+        Switch(ways, "Orb curioso", "Quando você responde ao WhatsApp pela ilha, o Orb olha e reage. Ele não guarda nem envia o texto.",
+            () => S.OrbSnoops, v => S.OrbSnoops = v, SettingsChange.Behavior, "orb bisbilhotar espiar animação resposta", () => S.ReplyWhatsApp && S.EyesEnabled);
+
         var people = Section("WhatsApp");
-        const string how = "Pessoas para quem você já escreveu pela ilha, uma por linha. O número é opcional: com Nome|número, se a busca não achar a pessoa, a conversa abre com o texto pronto. Fica guardado neste PC.";
+        const string how = "Pessoas para quem você já escreveu pela ilha, uma por linha. O número é opcional e ajuda quando o WhatsApp não acha a pessoa pelo nome. Para incluir, use uma barra em pé: Maria|11 91234-5678. A lista fica só neste PC.";
         SettingsRow list = null!;
         void Check()
         {
@@ -470,12 +347,47 @@ sealed partial class SettingsPage
         Check();
     }
 
+    /// <summary>A transcrição pela Microsoft: só liga depois de a pessoa ler para onde o áudio vai.</summary>
+    void FreeSpeech(SettingsSection voice)
+    {
+        SettingsRow row = null!;
+        Button act = null!;
+        act = SettingsUi.MakeButton("Ligar…", () =>
+        {
+            if (!S.OrbOnline && (!Confirm(OnlineTerms, MessageBoxImage.Question) || Dead)) return;
+            S.OrbOnline = !S.OrbOnline;
+            Changed(SettingsChange.Behavior);
+            Show();
+        });
+        row = Row(voice, "Fala livre", "", act, "voz fala transcrever microsoft internet português entender microfone orb online privacidade");
+        void Show()
+        {
+            string label = S.OrbOnline ? "Desligar" : "Ligar…";
+            ((TextBlock)act.Content).Text = label;
+            FK.Accessible(act, label.TrimEnd('…') + " a fala livre");
+            bool can = OnlineEar.Available;
+            act.IsEnabled = can || S.OrbOnline;
+            row.SetActive(S.IsOn("orb"));
+            row.SetHelp(Svc.Orb.Alone && can ? S.OrbOnline ? "Ligada. O que o Orb não entende neste PC, e as mensagens que você dita, a Microsoft ouve de novo e devolve em texto."
+                : "Opcional. O Orb já entende os pedidos comuns neste PC. Ligada, o áudio do que ele não entender, e das mensagens ditadas, vai para a Microsoft, que costuma acertar mais."
+                : !can ? "Falta um componente da Microsoft neste PC. Procure por \"WebView2 Runtime\" no site da Microsoft, instale e abra o TzOrbity de novo."
+                : S.OrbOnline ? "Ligada. O Orb entende o que você fala do seu jeito. O áudio dos pedidos vai para a Microsoft, que devolve o texto. Sem internet, valem as frases prontas."
+                : "Para pedir do seu jeito, sem uma lista de frases. É leve e não baixa nada. Precisa de internet: o áudio dos pedidos vai para a Microsoft, que devolve o texto.");
+        }
+        _show.Add(Show);
+        _syncs.Add(Show);
+    }
+
+    internal const string OnlineTerms = "Ligar a fala livre?\n\nO áudio dos seus pedidos ao Orb vai para a Microsoft, que devolve o texto. O TzOrbity não grava esse áudio em disco."
+        + "\n\nIsso só acontece depois do chamado (ou de algo parecido), do atalho ou do microfone da ilha, e nos segundos em que ele mostra \"Ouvindo…\" depois de responder. Esperar o chamado não envia nada."
+        + "\n\nDá para desligar quando quiser, aqui mesmo.";
+
     /// <summary>A IA opcional do Orb: qual usar, a chave do usuário e um teste.</summary>
     void OrbAiRows(SettingsSection voice)
     {
         const string keys = "ia inteligência artificial groq gemini openai chatgpt chave api assistente orb";
         var pick = Segmented(voice, "IA do Orb", "Entende pedidos do seu jeito e responde perguntas. Há opções grátis.", new[] { ("Nenhuma", ""), ("Groq", "groq"), ("Gemini", "gemini"), ("Outra", "custom") },
-            () => S.OrbAi, v => S.OrbAi = v, SettingsChange.Behavior, keys, () => S.IsOn("orb"));
+            () => S.OrbAi, v => { if (v != S.OrbAi) S.OrbAiListens = false; S.OrbAi = v; }, SettingsChange.Behavior, keys, () => S.IsOn("orb"));      // quem deixou uma ouvir não deixou a outra
 
         Action<string> status = _ => { };
         SettingsRow Text(string title, string help, Func<string> get, Action<string> set)
@@ -486,9 +398,9 @@ sealed partial class SettingsPage
         }
         var custom = new[]
         {
-            Text("Endereço da IA", "Qualquer serviço compatível com a API da OpenAI, até um no seu PC.", () => S.OrbAiUrl, v => S.OrbAiUrl = v),
-            Text("Modelo", "Precisa saber usar ferramentas.", () => S.OrbAiModel, v => S.OrbAiModel = v),
-            Text("Modelo de transcrição", "Vazio: o modelo acima ouve o áudio.", () => S.OrbAiVoice, v => S.OrbAiVoice = v)
+            Text("Endereço da IA", "Está na página de ajuda da IA que você usa, como \"URL da API\". Ela precisa ser compatível com a da OpenAI.", () => S.OrbAiUrl, v => { if (v != S.OrbAiUrl) S.OrbAiListens = false; S.OrbAiUrl = v; }),
+            Text("Nome do modelo", "Copie como aparece no site da IA. Escolha um que aceite \"ferramentas\" (tools), senão ele não consegue agir na ilha.", () => S.OrbAiModel, v => S.OrbAiModel = v),
+            Text("Modelo para ouvir sua voz", "Pode deixar vazio: vale o modelo acima.", () => S.OrbAiVoice, v => S.OrbAiVoice = v)
         };
 
         var secret = new PasswordBox
@@ -523,14 +435,17 @@ sealed partial class SettingsPage
         var panel = new StackPanel { Orientation = Orientation.Horizontal };
         panel.Children.Add(SettingsUi.Pill(secret, 210));
         panel.Children.Add(save);
-        var key = Row(voice, "Sua chave", "Crie a sua no site e cole aqui. Fica cifrada neste PC.", panel, keys);
+        var key = Row(voice, "Sua chave", " ", panel, keys);
 
         var create = SettingsUi.MakeButton("Criar chave grátis", () => { if (OrbAi.Provider is { KeyPage.Length: > 0 } p) OpenShell(p.KeyPage, status); });
         var test = SettingsUi.MakeButton("Testar", Test);
         var remove = SettingsUi.MakeButton("Remover chave", () => { Svc.OrbAi.SetKey(""); status("Chave removida."); Changed(SettingsChange.Behavior); });
         var buttons = Actions(voice, "Testar a IA do Orb", keys, create, test, remove);
-        var report = Row(voice, "Resposta ofensiva ou imprópria", "Abre uma página pública no GitHub para você contar o que houve. Nada é enviado sozinho.",
+        var report = Row(voice, "Resposta ofensiva ou imprópria", "Abre uma página pública (GitHub) para você contar o que houve. Nada é enviado sozinho.",
             SettingsUi.MakeButton("Avisar", OrbPage.ReportAnswer), keys + " denunciar avisar resposta ofensiva");
+        var listens = LocalEar.Here ? Switch(voice, "Deixar a IA ouvir o que o Orb não entender",
+            "O áudio desse pedido, e o das mensagens que você dita, vai para a sua IA, que costuma acertar mais. O chamado e os pedidos comuns continuam só neste PC.",
+            () => S.OrbAiListens, v => S.OrbAiListens = v, SettingsChange.Behavior, keys + " ouvir áudio voz transcrever privacidade", () => S.IsOn("orb") && !S.OrbOnline) : null;
         status = voice.Status();
 
         string shown = S.OrbAi;
@@ -541,14 +456,20 @@ sealed partial class SettingsPage
             bool any = S.OrbAi.Length > 0, own = S.OrbAi == "custom", saved = any && Svc.OrbAi.HasKey;
             pick.SetHelp(S.OrbAi switch
             {
-                "groq" => "Grátis, com limite diário. Entende o que a lista não entende, responde perguntas e pesquisa na internet.",
+                "groq" => "Grátis, com limite diário. Entende o que o Orb não entende sozinho, responde perguntas e pesquisa na internet.",
                 "gemini" => "Grátis, com limite diário. No plano grátis o Google usa o que você fala para melhorar os produtos dele. A pesquisa abre no navegador.",
                 "custom" => "Use a sua própria IA. O custo, se houver, é com ela.",
                 _ => "Entende pedidos do seu jeito e responde perguntas. Há opções grátis."
-            } + (any ? " Só vai para a IA o que você escreve para o Orb ou fala depois do chamado ou de uma resposta dele, quando a lista não entende." : ""));
+            } + (any ? " Só vai para a IA o que você escreve para o Orb ou fala depois do chamado ou de uma resposta dele, quando ele não entende sozinho" + (LocalEar.Here ? "." : ", em texto ou em áudio.") : ""));
             foreach (var row in custom) row.Visibility = If(own);
+            if (listens != null)
+            {
+                listens.Visibility = If(any && Svc.OrbAi.Hears);
+                listens.SetHelp((S.OrbOnline ? "Para usar, desligue a \"Fala livre\", em Ligar e ouvir. " : "")
+                    + "O áudio desse pedido, e o das mensagens que você dita, vai para a sua IA, que costuma acertar mais. O chamado e os pedidos comuns continuam só neste PC.");
+            }
             key.Visibility = buttons.Visibility = report.Visibility = If(any);
-            key.SetHelp(saved ? "Salva e cifrada neste PC. Cole outra para trocar." : own ? "Se a sua IA pedir uma. Fica cifrada neste PC." : "Crie a sua no site e cole aqui. Fica cifrada neste PC.");
+            key.SetHelp(saved ? "A chave está salva e protegida neste PC. Para trocar, cole outra." : own ? "Só se a sua IA pedir uma. Ela fica protegida neste PC." : "É uma senha que libera a IA para você. Clique em \"Criar chave grátis\", entre com sua conta, copie a chave e cole aqui. Ela fica protegida neste PC.");
             create.Visibility = If(any && !own && !saved);
             remove.Visibility = If(saved);
         });
@@ -557,7 +478,7 @@ sealed partial class SettingsPage
     void CitySection()
     {
         var weather = Section("Clima");
-        Switch(weather, "Buscar o clima", "Vão o nome da cidade e as coordenadas dela para o Open-Meteo. Sua localização não é usada.",
+        Switch(weather, "Buscar o clima", "Para buscar, o nome e o local da cidade vão para o site Open-Meteo. Sua localização não é usada.",
             () => S.WeatherOn, v => S.ChooseOnline(s => s.WeatherEnabled = v), SettingsChange.Service, "tempo previsão internet");
         var city = K.Box("Nome da cidade");
         city.Width = 220;
@@ -601,7 +522,7 @@ sealed partial class SettingsPage
         var panel = new StackPanel { Orientation = Orientation.Horizontal };
         panel.Children.Add(city);
         panel.Children.Add(save);
-        var cityRow = Row(weather, "Cidade", "Usada na previsão do tempo. Enter também salva.", panel, "clima tempo localidade");
+        var cityRow = Row(weather, "Cidade", "Escreva o nome e clique em Salvar.", panel, "clima tempo localidade");
         _syncs.Add(() => cityRow.SetActive(S.WeatherOn));
         status = weather.Status();
         _syncs.Add(() => { if (!city.IsKeyboardFocused && city.Text.Length == 0) city.Text = S.City; });
@@ -610,7 +531,7 @@ sealed partial class SettingsPage
     void Folder(SettingsSection section, string name, string title, Func<bool> watching, Action<bool> setWatching,
         Func<string> get, Action<string> set, string standard)
     {
-        Switch(section, title, "", watching, setWatching, SettingsChange.Service, "pasta arquivos");
+        Switch(section, title, "Os arquivos novos dessa pasta aparecem na ilha.", watching, setWatching, SettingsChange.Service, "pasta arquivos monitorar");
 
         var warn = SettingsUi.Wrapped("Essa pasta não existe neste computador.", 12, K.Orange);
         warn.Margin = new Thickness(0, 6, 0, 0);

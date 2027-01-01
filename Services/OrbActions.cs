@@ -7,6 +7,12 @@ public static class OrbActions
 {
     static readonly CultureInfo Pt = new("pt-BR");
 
+    static readonly Dictionary<string, (string Name, string Address)> Sites = new()
+    {
+        ["youtube"] = ("YouTube", "www.youtube.com"), ["netflix"] = ("Netflix", "www.netflix.com"), ["instagram"] = ("Instagram", "www.instagram.com"), ["facebook"] = ("Facebook", "www.facebook.com"),
+        ["gmail"] = ("Gmail", "mail.google.com"), ["google"] = ("Google", "www.google.com"), ["tiktok"] = ("TikTok", "www.tiktok.com"), ["twitch"] = ("Twitch", "www.twitch.tv"), ["twitter"] = ("X", "x.com"),
+    };
+
     /// <summary>Valor final em porcentagem: o pedido ou o atual mais o passo, sempre entre 0 e 100.</summary>
     internal static int Level(OrbCommand c, int current) => Math.Clamp(c.To ?? current + c.By, 0, 100);
 
@@ -42,6 +48,8 @@ public static class OrbActions
             case OrbVerb.Volume:
             {
                 int now = Level(c, (int)Math.Round(Svc.Audio.Volume * 100));
+                // Abaixar não religa o som de quem o tinha desligado.
+                if (Svc.Audio.Muted && c.To == null && c.By < 0) { Svc.Audio.Volume = now / 100f; return ($"Volume em {now}%", "O som continua desligado."); }
                 Svc.Audio.SetLevel(now / 100d);
                 return ($"Volume em {now}%", "");
             }
@@ -52,6 +60,7 @@ public static class OrbActions
                 return Music(c.Verb);
 
             case OrbVerb.Timer:
+                if (c.To > OrbGrammar.LongestTimer) return ("Não consigo um timer tão longo", "O máximo é " + OrbGrammar.TimeText(OrbGrammar.LongestTimer) + ".");
                 int time = Math.Clamp(c.To ?? s.TimerMinutes * 60 + s.TimerSeconds, OrbGrammar.ShortestTimer, OrbGrammar.LongestTimer);
                 Svc.Focus.TimerBegin(time / 60, time % 60);
                 return ("Timer de " + OrbGrammar.TimeText(time), time < 60 ? "" : $"Termina às {DateTime.Now.AddSeconds(time):HH:mm}.");
@@ -68,31 +77,51 @@ public static class OrbActions
                 return ("Pomodoro pausado", "");
 
             case OrbVerb.DndOn or OrbVerb.DndOff:
-                s.ManualDnd = c.Verb == OrbVerb.DndOn;
-                Settings.Save();
-                Hub.EvaluateDnd();
-                return s.ManualDnd ? ("Não perturbar ligado", "Os avisos esperam até você desligar.") : ("Não perturbar desligado", "");
+                if (c.Verb == OrbVerb.DndOn) Dnd.On(Dnd.UntilOff); else Dnd.Off();
+                return c.Verb == OrbVerb.DndOn ? ("Não Perturbe ligado", "Os avisos esperam até você desligar.") : ("Não Perturbe desligado", "");
 
             case OrbVerb.Open: IslandWindow.Instance?.OpenPage(c.Arg); return (Modules.Title(c.Arg), "");
-            case OrbVerb.Close: IslandWindow.Instance?.Collapse(); return ("Ilha recolhida", "");
+            case OrbVerb.Close: IslandWindow.Instance?.Collapse(); return ("Ilha fechada", "");
             case OrbVerb.Settings: IslandWindow.Instance?.OpenSettings(); return ("Configurações", "");
             case OrbVerb.Launch:
                 if (s.Shortcuts.FirstOrDefault(x => x.Name == c.Arg) is not { } shortcut) return ("Atalho não encontrado", c.Arg);
-                ShortcutBook.Run(shortcut);
-                return ("Abrindo " + shortcut.Name, "");
+                return ShortcutBook.Run(shortcut) ? ("Abrindo " + shortcut.Name, "") : ("Não consegui abrir " + shortcut.Name, "");
             case OrbVerb.App:
                 if (AppCatalog.Find(await AppCatalog.LoadAsync(), c.Arg) is not { } app) return ("Não encontrei esse programa", c.Arg);
                 AppCatalog.Open(app);
                 return ("Abrindo " + app.Name, "");
+            case OrbVerb.Quit:
+                InstalledApp? target = null;
+                if (c.Arg == "navegador")
+                {
+                    var installed = await AppCatalog.LoadAsync();
+                    var shown = await Task.Run(AppWindows.All);
+                    var open = OrbSense.Browsers.Select(b => installed.FirstOrDefault(i => OrbGrammar.Plain(i.Name) == b)).OfType<InstalledApp>().Where(i => shown.Any(w => AppWindows.Belongs(w, i))).Distinct().ToList();
+                    if (open.Count != 1) return open.Count == 0 ? ("Nenhum navegador aberto", "") : ("Qual navegador?", "Estão abertos: " + string.Join(", ", open.Select(i => i.Name)) + ".");
+                    target = open[0];
+                }
+                else if (c.Arg.Length > 0 && (target = AppCatalog.Find(await AppCatalog.LoadAsync(), c.Arg)) == null) return ("Não encontrei esse programa", c.Arg);
+                var windows = target != null ? await Task.Run(() => AppWindows.All().Where(w => AppWindows.Belongs(w, target)).ToList()) : (c.Text.Length > 0 ? AppWindows.Again(c.Text) : AppWindows.Front()) is { } front ? [front] : [];
+                string called = target?.Name ?? (windows.Count == 0 ? "" : windows[0].Name);
+                if (windows.Count == 0) return target != null ? (target.Name + " não está aberto", "") : ("Nenhum aplicativo na frente", "Diga o nome, como \"fecha o Chrome\".");
+                return await AppWindows.CloseAsync(windows) switch
+                {
+                    AppWindows.Ending.Closed => ("Fechei " + called, ""),
+                    AppWindows.Ending.Asking => (called + " ainda está aberto", "Veja se ele está perguntando algo antes de fechar."),
+                    _ => ("Não consegui fechar " + called, "Ele foi aberto como administrador. Feche pela janela dele.")
+                };
+            case OrbVerb.Browse when Sites.TryGetValue(c.Arg, out var site):
+                Process.Start(new ProcessStartInfo("https://" + site.Address) { UseShellExecute = true })?.Dispose();
+                return ("Abrindo " + site.Name, "");
             case OrbVerb.Browse:
                 Process.Start(new ProcessStartInfo("https://www.google.com/search?q=" + Uri.EscapeDataString(c.Arg)) { UseShellExecute = true })?.Dispose();
                 return ("Abri a pesquisa no navegador", c.Arg);
-            case OrbVerb.Routine: Hub.RunRoutine(c.Arg); return ("Rotina " + c.Arg, "");
 
             case OrbVerb.Water:
                 if (Svc.Water.Glasses >= Svc.Water.Goal) return ("Meta de água já batida", $"{Svc.Water.Goal} copos hoje.");
-                Svc.Water.Set(Svc.Water.Glasses + 1);
-                return ("Copo de água anotado", $"{Svc.Water.Glasses} de {Svc.Water.Goal} hoje.");
+                int cups = Math.Clamp(c.By, 1, Svc.Water.Goal - Svc.Water.Glasses);
+                Svc.Water.Set(Svc.Water.Glasses + cups);
+                return (cups == 1 ? "Copo de água anotado" : cups + " copos de água anotados", $"{Svc.Water.Glasses} de {Svc.Water.Goal} hoje.");
 
             case OrbVerb.Time: return (DateTime.Now.ToString("HH:mm", Pt), "");
             case OrbVerb.Date:
@@ -147,6 +176,11 @@ public static class OrbActions
         if (!m.HasSession) return ("Nada tocando agora", "Abra um player primeiro.");
         if (verb == OrbVerb.Next && !m.CanNext || verb == OrbVerb.Previous && !m.CanPrev)
             return (m.Watching ? "Não dá para trocar este vídeo" : "Não dá para trocar esta música", "O player não oferece essa opção.");
+        if (verb == OrbVerb.Pause && m.Playing && !m.CanPause)
+        {
+            m.PlayPause();      // leva à janela dele
+            return ("Pause no navegador", "A ilha não alcança este vídeo. A janela dele está na frente.");
+        }
         switch (verb)
         {
             case OrbVerb.Play: if (!m.Playing) m.PlayPause(); break;

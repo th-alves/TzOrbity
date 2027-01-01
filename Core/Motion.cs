@@ -162,29 +162,6 @@ public sealed class MotionLoop : IFrameSink
     }
 }
 
-public static class Geo
-{
-    /// <summary>Retângulo com cantos superiores (rt) e inferiores (rb) arredondados.</summary>
-    public static Geometry Round(double w, double h, double rt, double rb)
-    {
-        var g = new StreamGeometry();
-        using (var c = g.Open())
-        {
-            c.BeginFigure(new Point(rt, 0), true, true);
-            c.LineTo(new Point(w - rt, 0), true, false);
-            if (rt > 0) c.ArcTo(new Point(w, rt), new Size(rt, rt), 0, false, SweepDirection.Clockwise, true, false);
-            c.LineTo(new Point(w, h - rb), true, false);
-            if (rb > 0) c.ArcTo(new Point(w - rb, h), new Size(rb, rb), 0, false, SweepDirection.Clockwise, true, false);
-            c.LineTo(new Point(rb, h), true, false);
-            if (rb > 0) c.ArcTo(new Point(0, h - rb), new Size(rb, rb), 0, false, SweepDirection.Clockwise, true, false);
-            c.LineTo(new Point(0, rt), true, false);
-            if (rt > 0) c.ArcTo(new Point(rt, 0), new Size(rt, rt), 0, false, SweepDirection.Clockwise, true, false);
-        }
-        g.Freeze();
-        return g;
-    }
-}
-
 public static class NotchGeo
 {
     /// <summary>
@@ -465,7 +442,7 @@ public static class HitRegion
 public static class Motion
 {
     // Presets (rigidez, amortecimento)
-    public static readonly (double k, double c) Snappy = (520, 38), Smooth = (260, 30), Bouncy = (300, 16), Gentle = (170, 24), Wobbly = (200, 12);
+    public static readonly (double k, double c) Smooth = (260, 30), Bouncy = (300, 16), Gentle = (170, 24), Wobbly = (200, 12);
 
     /// <summary>
     /// Canais de transformação do elemento, na ordem que o motor espera: (escala, deslocamento).

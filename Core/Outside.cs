@@ -54,11 +54,16 @@ internal static class Outside
     {
         ".exe", ".com", ".scr", ".pif", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".msi", ".msp", ".mst",
         ".msix", ".appx", ".msixbundle", ".appxbundle", ".appinstaller", ".application", ".appref-ms", ".lnk", ".url", ".website", ".scf", ".reg", ".jar",
-        ".py", ".pyw", ".cpl", ".msc", ".chm", ".inf", ".gadget", ".settingcontent-ms", ".library-ms", ".search-ms", ".iso", ".img", ".vhd", ".vhdx", ".diagcab", ".xll", ".ppkg"
+        ".py", ".pyw", ".cpl", ".msc", ".chm", ".inf", ".gadget", ".settingcontent-ms", ".library-ms", ".search-ms", ".iso", ".img", ".vhd", ".vhdx", ".diagcab", ".xll", ".ppkg",
+        ".pyz", ".pyzw", ".pyc", ".rb", ".sh", ".ahk", ".wsc", ".sct", ".jnlp", ".xbap", ".vsto", ".rdp", ".job", ".diagpkg", ".themepack", ".deskthemepack", ".theme",
+        ".searchconnector-ms", ".appcontent-ms", ".iqy", ".oqy", ".slk", ".bgi"
     };
 
     /// <summary>Abrir este arquivo roda um programa, em vez de mostrar um documento? O Windows ignora ponto e espaço no fim do nome.</summary>
-    internal static bool Runs(string path) => Programs.Contains(Path.GetExtension(path.TrimEnd(' ', '.')));
+    internal static bool Runs(string path) => Path.GetExtension(path.TrimEnd(' ', '.')) is { Length: > 1 } kind && (Programs.Contains(kind) || AssocIsDangerous(kind));
+
+    /// <summary>A lista do próprio Windows. Ela deixa de fora várias das de cima, e conhece outras.</summary>
+    [System.Runtime.InteropServices.DllImport("shlwapi.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] static extern bool AssocIsDangerous(string extension);
 
     /// <summary>O Windows anotou que este arquivo veio da internet?</summary>
     internal static bool Downloaded(string path)

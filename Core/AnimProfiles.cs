@@ -37,7 +37,7 @@ public static class AnimProfiles
 {
     public static readonly AnimProfile Fluid = new()
     {
-        Name = "Fluida", Hint = "O padrão: a forma se abre em molas diferentes (morph) e os cartões entram em cascata.",
+        Name = "Fluida", Hint = "A padrão: a ilha cresce com suavidade e o conteúdo entra aos poucos.",
         WK = 320, WC = 28, HK = 250, HC = 25, RK = 260, RC = 26,
         ODelay = 0.07, OK = 360, OC = 36, SStart = 0.94, SDelay = 0.03, SK = 240, SC = 22, YStart = 14, YDelay = 0.03, YK = 240, YC = 20,
         RevealBase = 0.10, RevealStep = 0.055, RevealY = 18, RevealScale = 0.94,
@@ -46,7 +46,7 @@ public static class AnimProfiles
 
     public static readonly AnimProfile Elastic = new()
     {
-        Name = "Elástica", Hint = "Abre na largura, desce um pouco além e volta, como uma mola de verdade. Os cartões chegam logo atrás.",
+        Name = "Elástica", Hint = "Passa um pouco do tamanho e volta, como uma mola.",
         WK = 270, WC = 24.6, HK = 210, HC = 18, RK = 230, RC = 19, HDelay = 0.03,
         ODelay = 0.06, OK = 320, OC = 32, SStart = 0.9, SDelay = 0.03, SK = 220, SC = 19, YStart = 20, YDelay = 0.03, YK = 210, YC = 18,
         RevealBase = 0.09, RevealStep = 0.055, RevealY = 24, RevealScale = 0.9,
@@ -55,7 +55,7 @@ public static class AnimProfiles
 
     public static readonly AnimProfile Crystal = new()
     {
-        Name = "Cristal", Hint = "Desdobra na largura e depois na altura, devagar e sem quicar. O conteúdo só aparece com a forma quase pronta.",
+        Name = "Cristal", Hint = "Abre primeiro para os lados e depois para baixo, devagar e sem balançar.",
         WK = 170, WC = 26, HK = 130, HC = 22.8, RK = 120, RC = 21.9, HDelay = 0.05,
         ODelay = 0.16, OK = 160, OC = 25, SStart = 0.975, SDelay = 0.10, SK = 150, SC = 24, YStart = 10, YDelay = 0.10, YK = 150, YC = 24,
         RevealBase = 0.20, RevealStep = 0.045, RevealY = 10, RevealScale = 0.975,
@@ -64,7 +64,7 @@ public static class AnimProfiles
 
     public static readonly AnimProfile Precise = new()
     {
-        Name = "Precisa", Hint = "Rápida e seca, sem nenhuma sobra: abre e fecha quase na hora, com a firmeza de um app nativo.",
+        Name = "Precisa", Hint = "Abre e fecha quase na hora, sem balanço.",
         WK = 520, WC = 45.6, HK = 520, HC = 45.6, RK = 520, RC = 45.6,
         ODelay = 0.02, OK = 700, OC = 52, SStart = 0.985, SDelay = 0, SK = 520, SC = 45, YStart = 6, YDelay = 0, YK = 520, YC = 45,
         RevealBase = 0.04, RevealStep = 0.02, RevealY = 6, RevealScale = 0.985,
@@ -73,7 +73,7 @@ public static class AnimProfiles
 
     public static readonly AnimProfile Bubble = new()
     {
-        Name = "Bolha", Hint = "Cresce como uma bolha e o conteúdo surge de dentro, do centro para fora, cartão por cartão.",
+        Name = "Bolha", Hint = "Cresce como uma bolha, com o conteúdo surgindo do centro.",
         WK = 200, WC = 21.2, HK = 240, HC = 20.4, RK = 110, RC = 15, RDelay = 0.03,
         ODelay = 0.09, OK = 280, OC = 30, SStart = 0.8, SDelay = 0.04, SK = 190, SC = 18, YStart = 0, YDelay = 0, YK = 200, YC = 20,
         RevealBase = 0.10, RevealStep = 0.045, RevealY = 0, RevealScale = 0.82,

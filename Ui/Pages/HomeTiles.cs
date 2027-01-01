@@ -113,7 +113,10 @@ internal sealed class MediaTile : HomeTile
     string _coverIconId = "music";
     readonly Border _coverBox;
     readonly TextBlock _title = K.T("Nada tocando", 13, K.Fg, true), _sub = K.T("", 10.5, K.Dim);
-    readonly PillSlider _prog = new PillSlider { ReadOnly = true, Fill = K.AccentGradient, Height = 10, TrackHeight = 3, Snake = true }.Named("Progresso da música");
+    readonly PillSlider _prog = new PillSlider { ReadOnly = true, Fill = K.AccentGradient, Height = 12, TrackHeight = 3, ThumbRadius = 4, Halo = false, Snake = true, Scrub = true }.Named("Progresso da música");
+    readonly TextBlock _at = K.Num("", 10.5, K.Fg);        // o tempo escolhido, no lugar do artista enquanto arrasta
+    readonly Button _back = AyaKit.Circle("skip-back", "Anterior", () => Svc.Media.Prev(), 24, Brushes.Transparent, K.Dim, 12),
+        _next = AyaKit.Circle("skip-forward", "Próxima", () => Svc.Media.Next(), 24, Brushes.Transparent, K.Dim, 12);
     readonly Button _play;
     bool _trackReady;
     bool? _playing;
@@ -130,7 +133,7 @@ internal sealed class MediaTile : HomeTile
     public MediaTile()
     {
         RenderOptions.SetBitmapScalingMode(_cover, BitmapScalingMode.HighQuality);
-        _play = AyaKit.Circle("play", "Reproduzir/Pausar", () => Svc.Media.PlayPause(), 28, K.CardStrong, K.Fg, 12);
+        _play = AyaKit.Circle("play", "Reproduzir ou pausar", () => Svc.Media.PlayPause(), 28, K.CardStrong, K.Fg, 12);
         // Sem capa, o ícone de música/vídeo/plataforma aparece no lugar (a capa ocupa o quadrado inteiro quando existe, cobrindo o ícone).
         _coverIcon.Vc();
         _coverIcon.HorizontalAlignment = HorizontalAlignment.Center;
@@ -155,11 +158,16 @@ internal sealed class MediaTile : HomeTile
         var info = K.Rows("auto", "auto", "*", "auto");
         info.Children.Add(_title);
         info.Children.Add(_sub.At(row: 1));
+        _at.Visibility = Visibility.Collapsed;
+        info.Children.Add(_at.At(row: 1));
+        SeekBar.Bind(_prog, (p, d) => { _at.Text = K.Fmt(p) + " / " + K.Fmt(d); Preview(true); }, () => { Preview(false); Tick(); });
+        _prog.MouseEnter += (_, _) => SyncThumb();
+        _prog.MouseLeave += (_, _) => SyncThumb();
         info.Children.Add(_prog.At(row: 2).Vc());
         var controls = K.Cols("*", "auto", "*");
-        controls.Children.Add(AyaKit.Circle("skip-back", "Anterior", () => Svc.Media.Prev(), 24, Brushes.Transparent, K.Dim, 12).Vc());
+        controls.Children.Add(_back.Vc());
         controls.Children.Add(_play.At(col: 1));
-        controls.Children.Add(AyaKit.Circle("skip-forward", "Próxima", () => Svc.Media.Next(), 24, Brushes.Transparent, K.Dim, 12).At(col: 2).Vc());
+        controls.Children.Add(_next.At(col: 2).Vc());
         info.Children.Add(controls.At(row: 3));
         media.Children.Add(info.M(8, 0, 0, 0).At(col: 1));
         // No layout estreito, resguarda a faixa dos três botões sem reduzir os alvos.
@@ -171,6 +179,15 @@ internal sealed class MediaTile : HomeTile
         };
         View = media;
         _t.Tick += (_, _) => Tick();
+    }
+
+    void SyncThumb() => _prog.ShowThumb = !_prog.ReadOnly && (_prog.Dragging || _prog.IsMouseOver);
+
+    void Preview(bool on)
+    {
+        _at.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        _sub.Visibility = on ? Visibility.Hidden : Visibility.Visible;
+        SyncThumb();
     }
 
     protected override void OnStart()
@@ -206,6 +223,7 @@ internal sealed class MediaTile : HomeTile
     void Tick()
     {
         if (!Active) return;
+        SeekBar.Sync(_prog);
         var (p, d) = Svc.Media.Timeline();
         _prog.Value = d > 0 ? p / d : 0;
         SyncFlow();
@@ -215,7 +233,9 @@ internal sealed class MediaTile : HomeTile
     {
         var m = Svc.Media;
         // O SMTC pode mudar a posição em pausa sem avisar o serviço.
-        _t.IsEnabled = Active && m.HasSession;
+        _t.IsEnabled = Active && m.HasSession && !m.HeardOnly;
+        // O que não funcionaria não aparece; o lugar fica, para o tocar/pausar não sair do meio.
+        _back.Visibility = _next.Visibility = _prog.Visibility = m.HeardOnly ? Visibility.Hidden : Visibility.Visible;
         TrackTransition.Update(_cover, _title, _sub, ref _trackReady, Active && MotionOn);
         _coverBox.Background = m.Cover == null ? K.CardStrong : Brushes.Transparent;
         string iconId = m.Platform != VideoPlatform.None ? Ico.PlatformIcon(m.Platform) : "music";
@@ -232,6 +252,7 @@ internal sealed class MediaTile : HomeTile
             _playing = playing;
             if (animate && _play.Content is FrameworkElement playIcon) Motion.IconIn(playIcon);
         }
+        SeekBar.Sync(_prog);
         var (p, d) = Svc.Media.Timeline();
         _prog.Value = d > 0 ? p / d : 0;
         SyncFlow();
@@ -419,7 +440,7 @@ internal sealed class WeatherTile : HomeTile
         var w = Svc.Weather;
         if (w.Ok)
         {
-            Show(w.Temp, WeatherService.Label(w.Code), WeatherService.Icon(w.Code));
+            Show(w.Temp, WeatherService.Label(w.Code), WeatherService.Icon(w.Code, w.Night));
             return;
         }
         bool off = !Settings.Current.WeatherOn;
@@ -852,7 +873,7 @@ internal sealed class TasksTile : HomeTile
     {
         var next = Svc.Tasks.Sorted().FirstOrDefault(t => !t.Done);
         _tick.ShowTask(next?.Id, Active);
-        _text.Text = next == null ? "Ainda não há tarefas" : next.Text;
+        _text.Text = next != null ? next.Text : Svc.Tasks.Sorted().Any() ? "Nenhuma tarefa pendente" : "Ainda não há tarefas";
     }
 
     public override void Preview()
@@ -983,7 +1004,7 @@ internal sealed class FilesTile : ListTile
     public override void Refresh()
     {
         if (ModuleOn()) Show(Svc.Files.Items, "Solte arquivos na ilha\npara guardar aqui");
-        else Show(Array.Empty<TrayFile>(), "A Prateleira está desligada\nem Módulos");
+        else Show(Array.Empty<TrayFile>(), "A Prateleira está desligada\nnas Configurações");
     }
 
     public override void Preview()
@@ -1075,7 +1096,7 @@ internal sealed class ShelfTile : ListTile
 
     public override void Refresh()
     {
-        if (!ModuleOn()) Show(Array.Empty<ClipItem>(), "A Prateleira está desligada\nem Módulos");
+        if (!ModuleOn()) Show(Array.Empty<ClipItem>(), "A Prateleira está desligada\nnas Configurações");
         else Show(Svc.Clipboard.Items.OrderByDescending(i => i.Time).Take(Rows).ToList(),
             Svc.Clipboard.Enabled ? "Nada copiado ainda" : "O histórico de cópias\nestá desligado");
     }
@@ -1188,7 +1209,7 @@ internal sealed class AgentsTile : HomeTile
     {
         bool on = Settings.Current.IsOn("ai");
         _open.IsEnabled = _more.IsEnabled = on;
-        Show(on ? Pick(Svc.Agents.Statuses) : new(), on ? "Nenhum agente aberto" : "Agentes desligados\nem Módulos");
+        Show(on ? Pick(Svc.Agents.Statuses) : new(), on ? "Nenhum agente aberto" : "Agentes desligados\nnas Configurações");
     }
 
     public override void Preview()
@@ -1743,15 +1764,15 @@ internal sealed class MonitorsTile : HomeTile
     }
 }
 
-/// <summary>Volume, brilho e Não perturbar no mesmo lugar.</summary>
+/// <summary>Volume e brilho no mesmo lugar.</summary>
 internal sealed class ControlsTile : HomeTile
 {
     readonly PillSlider _volume = new PillSlider { Fill = K.AccentGradient, Height = 18 }.Named("Volume do sistema");
     readonly PillSlider _light = new PillSlider { Fill = K.Orange, Height = 18 }.Named("Brilho da tela");
     readonly TextBlock _volumeText = K.Num("", 11, K.Fg), _lightText = K.Num("", 11, K.Fg);
-    readonly Button _mute, _dnd;
+    readonly Button _mute;
     DisplayDevice? _screen;
-    (bool Muted, bool Quiet)? _shown;
+    bool? _shown;
     bool _own;
 
     public override string Id => "controls";
@@ -1768,19 +1789,11 @@ internal sealed class ControlsTile : HomeTile
             _lightText.Text = $"{v * 100:0}%";
         };
         _mute = AyaKit.Circle("volume", "Silenciar", () => { Svc.Audio.Muted = !Svc.Audio.Muted; Update(); }, 30, K.CardStrong, K.Fg, 15);
-        _dnd = AyaKit.Circle("bell", "Ativar Não perturbar", () =>
-        {
-            Settings.Current.ManualDnd = !Settings.Current.ManualDnd;
-            Settings.Save();
-            Hub.EvaluateDnd();
-            Update();
-        }, 30, K.CardStrong, K.Fg, 15);
         var panel = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         panel.Children.Add(Line("volume", _volume, _volumeText));
         panel.Children.Add(Line("sun", _light, _lightText).M(0, 6, 0, 0));
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
         buttons.Children.Add(_mute);
-        buttons.Children.Add(_dnd.M(10, 0, 0, 0));
         panel.Children.Add(buttons.M(0, 10, 0, 0));
         View = panel;
     }
@@ -1824,11 +1837,10 @@ internal sealed class ControlsTile : HomeTile
         _light.Opacity = _screen != null ? 1 : 0.4;
         _light.ToolTip = _screen != null ? null : "Esta tela não deixa o app mudar o brilho";
         _lightText.Text = _screen != null ? $"{light * 100:0}%" : "—";
-        var state = (Svc.Audio.Muted, Settings.Current.ManualDnd);
+        bool state = Svc.Audio.Muted;
         if (_shown == state) return;
         _shown = state;
-        Paint(_mute, state.Muted ? "volume-off" : "volume", state.Muted, K.Red, state.Muted ? "Ativar som" : "Silenciar");
-        Paint(_dnd, "bell", state.ManualDnd, K.Violet, state.ManualDnd ? "Desativar Não perturbar" : "Ativar Não perturbar");
+        Paint(_mute, state ? "volume-off" : "volume", state, K.Red, state ? "Ativar som" : "Silenciar");
     }
 
     public override void Preview()

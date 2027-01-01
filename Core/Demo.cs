@@ -24,11 +24,18 @@ static class Demo
             new BtDevice("d1", "Galaxy Buds2", 82, BtKind.Earbuds), new BtDevice("d2", "MX Master 3S", 45, BtKind.Mouse),
             new BtDevice("d3", "Controle Xbox", 14, BtKind.Gamepad)
         });
+        Svc.Network.Wireless = new NetLink("demo-air", true, true, 866_700_000, "192.168.0.24");
+        Svc.Network.InUse = "demo-air";
+        Svc.Screens.Fixture(new ScreenInfo { Name = "Tela do notebook", Key = "demo-1", Device = "1", Laptop = true, Primary = true, Width = 1920, Height = 1080, Hz = 144, Rates = new[] { 144, 60 }, Picture = Dunes("#FF3A1230", "#FFFF8A3C", "#FF5A1A10") },
+            new ScreenInfo { Name = "AOC 27G2", Key = "demo-2", Device = "2", X = 1920, Width = 1920, Height = 1080, Hz = 75, Rates = new[] { 165, 144, 120, 75, 60 }, Picture = Dunes("#FF16306E", "#FFFF9AA8", "#FF101A3C") });
         Svc.Brightness.Devices.Add(new DisplayDevice { Name = "Tela interna", Key = "demo-1", IsInternal = true, Primary = true, Max = 100, Cur = 70 });
         Svc.Brightness.Devices.Add(new DisplayDevice { Name = "AOC 27G2", Key = "demo-2", Max = 100, Cur = 45, HasContrast = true, CMax = 100, CCur = 60 });
 
-        MixerApp App(string key, string name, float volume, bool active, bool muted = false, bool system = false) =>
-            new() { Key = key, Name = name, Volume = volume, Active = active, Muted = muted, IsSystem = system };
+        MixerApp App(string key, string name, float volume, bool active, bool muted = false, bool system = false)
+        {
+            var icon = system ? null : MixerIcon(name);
+            return new() { Key = key, Name = name, Volume = volume, Active = active, Muted = muted, IsSystem = system, Icon = icon, Tint = MixerService.TintOf(icon) };
+        }
         Svc.Mixer.Fixture(new[]
         {
             App("a", "Spotify", .72f, true), App("b", "Google Chrome", .5f, true),
@@ -51,8 +58,12 @@ static class Demo
         {
             Agent("claude", "Claude Code", "C", "#D97757", AgentState.Working, "Editando IslandWindow.cs", 62, 48, 31),
             Agent("codex", "OpenAI Codex", "X", "#10A37F", AgentState.NeedsInput, "Aprovar a execução dos testes"),
-            Agent("cursor", "Cursor", "▲", "#C9C9C9", AgentState.Idle, "Aberto", note: "Detectado pelo processo.")
+            Agent("cursor", "Cursor", "▲", "#C9C9C9", AgentState.Idle, "Aberto", note: "Para ver o andamento, conecte em Configurações, Integrações.")
         };
+
+        Svc.Agents.Fixture[0].Detail = new AgentDetail("TzOrbity", "main", DateTime.UtcNow.AddSeconds(-194), DateTime.UtcNow, 48_200,
+            new[] { "IslandWindow.cs", "AiPage.cs" },
+            new[] { new AgentStep(DateTime.UtcNow.AddSeconds(-150), "Lendo Agents.cs"), new AgentStep(DateTime.UtcNow.AddSeconds(-60), "Editando AiPage.cs"), new AgentStep(DateTime.UtcNow.AddSeconds(-8), "Editando IslandWindow.cs") });
 
         void Mail(string source, string title, string text, int minutes, bool important = false) =>
             Hub.Inbox.Add(new InboxItem { Source = source, Title = title, Text = text, Time = now.AddMinutes(-minutes), Important = important });
@@ -109,8 +120,44 @@ static class Demo
         new() { Source = "Orb", Title = "Quem descobriu o Brasil?", Text = "A expedição de Pedro Álvares Cabral chegou à costa da Bahia em 22 de abril de 1500. Milhões de indígenas já viviam aqui quando os portugueses desembarcaram.", Action = "orb" }
     };
     /// <summary>A mensagem de exemplo do WhatsApp, que dá para responder sem enviar nada.</summary>
+    /// <summary>Um ícone desenhado, com cor de verdade, para o Mixer tirar dele a cor da barra.</summary>
+    internal static ImageSource MixerIcon(string name)
+    {
+        string hex = name switch { "Spotify" => "#1ED760", "TzOrbity" => "#9A5CFF", "Discord" => "#5865F2", "Google Chrome" => "#F2A60C", _ => "#E8E8EC" };
+        var v = new DrawingVisual();
+        using (var dc = v.RenderOpen())
+        {
+            var fill = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+            dc.DrawEllipse(fill, null, new Point(24, 24), 23, 23);
+            var pen = new Pen(Brushes.Black, 4) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+            for (int i = 0; i < 3; i++) dc.DrawLine(pen, new Point(13 + i * 2, 17 + i * 8), new Point(35 - i * 2, 17 + i * 8));
+        }
+        var image = new System.Windows.Media.Imaging.RenderTargetBitmap(48, 48, 96, 96, PixelFormats.Pbgra32);
+        image.Render(v);
+        image.Freeze();
+        return image;
+    }
+
     public static InboxItem Message => Notices.First(n => n.Sample);
     /// <summary>Um retrato desenhado, para as fotos do balão: não é de ninguém.</summary>
+    /// <summary>Um papel de parede de mentira: céu de duas cores e três serras. O de verdade não pode sair numa foto de divulgação.</summary>
+    internal static ImageSource Dunes(string sky, string glow, string land)
+    {
+        static Color C(string hex) => (Color)ColorConverter.ConvertFromString(hex);
+        var g = new DrawingGroup();
+        g.Children.Add(new GeometryDrawing(new LinearGradientBrush(C(sky), C(glow), 90), null, new RectangleGeometry(new Rect(0, 0, 160, 90))));
+        for (int i = 0; i < 3; i++)
+        {
+            double y = 48 + i * 13;
+            string path = FormattableString.Invariant($"M0,{y} C30,{y - 18 + i * 7} 50,{y + 10} 84,{y - 6} S130,{y - 16 + i * 9} 160,{y} V90 H0 Z");
+            g.Children.Add(new GeometryDrawing(new SolidColorBrush(FK.Lerp(C(glow), C(land), .45 + i * .27)), null, Geometry.Parse(path)));
+        }
+        g.ClipGeometry = new RectangleGeometry(new Rect(0, 0, 160, 90));
+        var d = new DrawingImage(g);
+        d.Freeze();
+        return d;
+    }
+
     public static ImageSource Portrait()
     {
         static Brush Of(string hex) { var b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); b.Freeze(); return b; }

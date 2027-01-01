@@ -23,7 +23,7 @@ igual ao nome reservado lá, "TzOrbity" (Store ID `9NR4X96F4CJ5`, família `ByTy
 
 No Partner Center, em Pacotes, envie o `.msix` sem assinar. O formulário vai pedir:
 
-- **Política de privacidade** (regra 10.5.1): `https://th-alves.github.io/TzOrbity/privacidade.html`. A fonte é `docs/privacidade.html`; copie para o ramo `gh-pages` a cada mudança.
+- **Política de privacidade** (regra 10.5.1): `https://th-alves.github.io/TzOrbity/privacidade.html`. O texto vem de `docs/privacidade.html`; a cada mudança, leve só o conteúdo de `<main>` para a página do ramo `gh-pages`, que tem outro visual.
 - **Justificativa de `runFullTrust`:** app de área de trabalho WPF que controla brilho, volume e uma janela sempre visível.
 - **Justificativa de `userNotificationListener`:** mostrar na ilha as notificações que o usuário já recebe, depois que ele permite.
 - **Conteúdo gerado por IA** (regra 11.16): dizer na descrição que o Orb pode usar uma IA, marcar isso no envio e ter um canal para avisos. O contato da política cumpre esse papel.

@@ -190,6 +190,14 @@ public sealed class CallProfile
     /// <summary>Duração típica, em quadros de 10 ms.</summary>
     public int Length => Taught.Count == 0 ? 0 : Taught.Select(t => t.Length / CallPrint.Dims).Order().ElementAt(Taught.Count / 2);
 
+    /// <summary>
+    /// As gravações da lição se parecem entre si? Com chiado ou um microfone fraco cada uma sai de um jeito, nenhum chamado
+    /// chega perto delas, e exigir a voz faria a pessoa chamar duas vezes, sempre.
+    /// </summary>
+    public bool Steady => _steady ??= Taught.Count > 1
+        && Taught.Select(t => Taught.Where(o => o != t).Min(o => CallPrint.Distance(o, t))).Order().ElementAt(Taught.Count / 2) <= Loose;
+    bool? _steady;
+
     public double Match(float[] said, double stop = double.PositiveInfinity)
     {
         double best = stop;
@@ -340,7 +348,7 @@ public sealed class CallSpotter
 }
 
 /// <summary>O que aconteceu com uma frase dita na lição.</summary>
-public enum LessonStep { None, Kept, Short, Long, Odd, Done }
+public enum LessonStep { None, Kept, Short, Long, Odd, Call, Done }
 
 /// <summary>
 /// A lição: a pessoa diz o chamado algumas vezes e, no fim, frases parecidas que não são o chamado. As primeiras viram os
@@ -352,14 +360,16 @@ public sealed class CallLesson
     /// <summary>O que se pede para dizer depois, para não confundir.</summary>
     public static readonly string[] Others = { "E aí, tudo bem?", "E aí, beleza?", "Agora não, depois eu vejo" };
     internal const double Least = 1.2, Most = 2.2;
-    const int Pause = 60, Shortest = 35, Longest = 230;     // em quadros de 10 ms
+    /// <summary>Em quadros de 10 ms. As outras frases esperam mais: têm vírgula, e o Windows leva um instante para dizer o que ouviu.</summary>
+    const int Pause = 60, OtherPause = 120, Shortest = 35, Longest = 230;
     const double TooFar = 2.5;
 
     readonly CallWindow _heard = new(300);
     readonly List<float[]> _calls = new();
     readonly CallSpotter _spot = new();
-    double _near = double.PositiveInfinity;
-    int _spoken, _quiet, _began = -1, _odd;
+    double _near = double.PositiveInfinity, _nearNow = double.PositiveInfinity;
+    int _spoken, _quiet, _began = -1, _odd, _again;
+    bool _called;
 
     public int Kept => _calls.Count;
     /// <summary>Quantas das outras frases já foram ditas.</summary>
@@ -367,37 +377,60 @@ public sealed class CallLesson
     public bool Speaking => _spoken > 12;
     public CallProfile? Profile { get; private set; }
 
+    /// <summary>O Windows entendeu a fala de agora como o chamado.</summary>
+    public void Called() => _called = _began >= 0;
+
     public LessonStep Push(float[] timbre, float loud)
     {
         if (Profile != null) return LessonStep.None;
         _heard.Add(timbre, loud);
-        if (_calls.Count >= Calls) _near = Math.Min(_near, _spot.Push(timbre, loud));
+        if (_calls.Count >= Calls) _nearNow = Math.Min(_nearNow, _spot.Push(timbre, loud));
         bool voice = _heard.Count > 20 && loud > _heard.Voice();
         if (voice) { _spoken++; _quiet = 0; if (_began < 0) _began = 0; }
         else _quiet++;
         if (_began >= 0) _began++;
-        if (_began < 0 || _quiet < Pause) return LessonStep.None;
+        if (_began < 0 || _quiet < (_calls.Count >= Calls ? OtherPause : Pause)) return LessonStep.None;
 
         int spoken = _spoken, count = Math.Min(_heard.Count, _began - _quiet + 6), from = _heard.Count - _quiet - count + 3;
         (_spoken, _quiet, _began) = (0, 0, -1);
+        bool called = _called;
+        _called = false;
         if (spoken < 12) return LessonStep.None;        // um estalo
-        if (_calls.Count >= Calls) return Tell();
+        if (_calls.Count >= Calls) return Tell(called || count >= Shortest && from >= 0 && IsCall(CallPrint.Features(_heard.Timbres, from, count)));
         if (count < Shortest || spoken < 25) return LessonStep.Short;
         if (count > Longest || from < 0) return LessonStep.Long;
         var said = CallPrint.Features(_heard.Timbres, from, count);
-        // Uma tosse ou outra frase no meio estragaria o molde. Mas se a pessoa insiste, é o jeito dela.
-        if (_calls.Count > 1 && _calls.Min(c => CallPrint.Distance(c, said)) > TooFar && _odd++ < 2) return LessonStep.Odd;
-        _odd = 0;
+        // Uma tosse ou outra frase no meio estragaria o molde. Mas se a pessoa insiste, é o jeito dela: poucas vezes na lição toda.
+        if (_calls.Count > 1 && _calls.Min(c => CallPrint.Distance(c, said)) > TooFar && _odd++ < 3) return LessonStep.Odd;
         _calls.Add(said);
-        if (_calls.Count == Calls) { _spot.Profile = Build(double.PositiveInfinity); _spot.Clear(); }
+        if (_calls.Count < Calls) return LessonStep.Kept;
+        // Já dá para saber que não vai servir: pedir as outras frases seria à toa.
+        if (Own()[Calls / 2] > Most + .3) { Profile = Build(0); return LessonStep.Done; }
+        _spot.Profile = Build(double.PositiveInfinity);
+        _spot.Clear();
         return LessonStep.Kept;
     }
 
-    LessonStep Tell()
+    /// <summary>O quanto cada chamado difere do mais parecido com ele, em ordem.</summary>
+    List<double> Own() => _calls.Select(c => _calls.Where(o => o != c).Min(o => CallPrint.Distance(o, c))).Order().ToList();
+
+    /// <summary>Tão perto dos chamados quanto eles ficam entre si.</summary>
+    bool IsCall(float[] said) => _calls.Min(c => CallPrint.Distance(c, said)) <= Own()[Calls / 2];
+
+    /// <summary>
+    /// Uma das outras frases. O chamado dito aqui não conta: ele serviria de exemplo do que não é um chamado, e o Orb passaria
+    /// a recusar a própria pessoa. Antes qualquer som passava para a frase seguinte.
+    /// </summary>
+    LessonStep Tell(bool call)
     {
+        double near = _nearNow;
+        _nearNow = double.PositiveInfinity;
         _spot.Clear();
+        if (call && _again++ < 2) return LessonStep.Call;
+        _again = 0;
+        _near = Math.Min(_near, near);
         if (++Told < Others.Length) return LessonStep.Kept;
-        Profile = Build(_near);
+        Profile = Build(Math.Min(_near, 9));
         return LessonStep.Done;
     }
 
@@ -405,7 +438,7 @@ public sealed class CallLesson
     {
         var p = new CallProfile();
         p.Taught.AddRange(_calls);
-        var own = _calls.Select(c => _calls.Where(o => o != c).Min(o => CallPrint.Distance(o, c))).Order().ToList();
+        var own = Own();
         if (double.IsPositiveInfinity(others)) { p.Loose = 9; return p; }      // ainda na lição: mede tudo
         // Entre o quanto a pessoa varia de um chamado para outro e o quão perto chegam as frases que não são um chamado.
         double mine = own[own.Count / 2], gap = Math.Max(0, others - mine);

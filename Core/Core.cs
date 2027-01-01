@@ -40,6 +40,14 @@ public class GameProfile
     /// <summary>Nome do processo sem .exe (ex.: cs2).</summary>
     public string App { get; set; } = "";
     public GameActions Actions { get; set; } = GameActions.All;
+
+    /// <summary>O nome no que a pessoa escreveu ou colou: "C:\Jogos\cs2.exe" vale como cs2. Com a pasta junto, a regra nunca valeria. Vazio: não há nome.</summary>
+    internal static string NameIn(string text)
+    {
+        string name = text.Trim().Trim('"').Split('\\', '/')[^1].Trim();
+        if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) name = name[..^4];
+        return name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 ? name : "";
+    }
 }
 
 public class ShortcutItem
@@ -91,10 +99,20 @@ public class AppSettings
     public double Opacity { get; set; } = 0.85;     // transparência do vidro (0.01 a 1)
     public double BlurAmount { get; set; } = 36;    // desfoque do vidro (0 desliga)
     public bool Animations { get; set; } = true;
+    /// <summary>Com a ilha aberta, o vidro acompanha o que se mexe atrás dela; desligado, fica a foto da abertura.</summary>
+    public bool LiveGlass { get; set; } = true;
+    /// <summary>As barrinhas e o pulso que seguem o som. Desligadas, o áudio nem é lido.</summary>
+    public bool SoundBars { get; set; } = true;
+    /// <summary>A chamada do Discord aparece com a ilha fechada, na pílula ou na mini ilha.</summary>
+    public bool DiscordPill { get; set; } = true;
+    /// <summary>Modo leve (<see cref="TzOrbity.LightMode"/>) e o que ele desligou, para devolver ao sair.</summary>
+    public bool LightMode { get; set; }
+    public List<string> LightOff { get; set; } = new();
     /// <summary>Cometa na abertura do app antes de a ilha aparecer (opção "Cometa ao abrir").</summary>
     public bool CometIntro { get; set; } = true;
-    /// <summary>Olhos e expressões na pílula recolhida.</summary>
+    /// <summary>Olhos no topo da ilha expandida e expressões do mascote.</summary>
     public bool EyesEnabled { get; set; } = true;
+    public bool MiniOrbEnabled { get; set; } = true;
     public EyesFrequency EyesFrequency { get; set; } = EyesFrequency.Normal;
     /// <summary>Animações valem quando o usuário quer E o Windows não pediu movimento reduzido.</summary>
     [JsonIgnore] public bool Animate => Animations && !SystemMotion.Snap;
@@ -136,10 +154,13 @@ public class AppSettings
     [JsonIgnore] public bool WeatherOn => OnlineAsked && WeatherEnabled;
     [JsonIgnore] public bool VideoCoversOn => OnlineAsked && VideoCoversEnabled;
     [JsonIgnore] public bool LyricsOn => OnlineAsked && LyricsEnabled;
+    /// <summary>Quem aceitou as letras antes do LRCMux só disse sim ao LRCLIB: o serviço novo espera um sim próprio.</summary>
+    [JsonIgnore] public bool LyricsMoreOn => LyricsOn && LyricsMoreEnabled;
     /// <summary>Permitir mantém desligado o que a pessoa já tinha desligado; negar desliga os três.</summary>
     public void AnswerOnline(bool allow)
     {
         if (!allow) WeatherEnabled = VideoCoversEnabled = LyricsEnabled = false;
+        LyricsMoreEnabled = allow && LyricsEnabled;                 // a pergunta cita os dois serviços
         OnlineAsked = true;
     }
     /// <summary>Mexer num botão antes de responder vale como resposta só para ele: os outros ficam desligados.</summary>
@@ -157,7 +178,8 @@ public class AppSettings
     public int AgendaAlertMinutes { get; set; } = 10;        // 0 = não avisar
 
     // Mídia
-    public bool LyricsEnabled { get; set; } = true;          // busca letras na internet (LRCLIB) quando a página de Mídia está aberta
+    public bool LyricsEnabled { get; set; } = true;          // busca letras na internet quando a página de Mídia está aberta
+    public bool LyricsMoreEnabled { get; set; }              // também no LRCMux
     public bool DynamicCoverColor { get; set; } = true;
 
     // Área de transferência
@@ -168,6 +190,28 @@ public class AppSettings
     public bool FocusDnd { get; set; } = true;
     /// <summary>Não perturbar ligado à mão (pela paleta ou por `--dnd on`), fora do Pomodoro.</summary>
     public bool ManualDnd { get; set; }
+    /// <summary>Fim do silêncio ligado à mão (UTC). Nulo = até desligar.</summary>
+    public DateTime? DndUntil { get; set; }
+    /// <summary>Última duração escolhida, usada pela lua do topo (minutos; ver <see cref="Dnd.On"/>).</summary>
+    public int DndMinutes { get; set; }
+    public int DndCustom { get; set; } = 45;
+    public bool DndSchedule { get; set; }
+    public int DndFrom { get; set { field = Math.Clamp(value, 0, 1439); } } = 22 * 60;
+    public int DndTo { get; set { field = Math.Clamp(value, 0, 1439); } } = 7 * 60;
+    /// <summary>Dias do horário: bit 0 = domingo.</summary>
+    public int DndDays { get; set; } = 127;
+    /// <summary>O horário de hoje foi desligado à mão: só volta depois disto (UTC).</summary>
+    public DateTime? DndSkipUntil { get; set; }
+    public bool DndSoundOnly { get; set; }
+    public bool DndSummary { get; set; } = true;
+    public bool DndMutePc { get; set; }
+    /// <summary>O som do PC foi cortado pelo Não Perturbe e precisa voltar.</summary>
+    public bool DndMutedPc { get; set; }
+    // Ligado, tudo se silencia: cada exceção é a pessoa que abre.
+    public bool DndAlarms { get; set; }
+    public bool DndBattery { get; set; }
+    public bool DndRepeat { get; set; }
+    public string DndAllow { get; set; } = "";
 
     // Energia e dados
     /// <summary>Em bateria fraca (menos de 20%) ou com a economia do Windows, espaça o tique e suspende clima/calendário.</summary>
@@ -230,6 +274,12 @@ public class AppSettings
     public bool BannerEnabled { get; set; } = true;
     public double BannerSeconds { get; set; } = 4;
     public bool ListenWindowsNotifications { get; set; } = true;
+    /// <summary>O balão do Windows fica desligado enquanto a ilha mostra o aviso (ver <see cref="WindowsBanners"/>).</summary>
+    public bool OnlyIslandNotifies { get; set; }
+    /// <summary>A pessoa já escolheu quem avisa. Sem resposta, a ilha não mexe nos avisos do Windows.</summary>
+    public bool OnlyIslandAsked { get; set; }
+    public void AnswerAlerts(bool only) => (OnlyIslandNotifies, OnlyIslandAsked) = (only, true);
+    public Dictionary<string, BannerState> WindowsBannersBefore { get; set; } = new();
     internal static readonly int[] InboxClearIntervals = [0, 5, 15, 30, 60, 180, 360, 720, 1440];
     /// <summary>Tempo de cada aviso na ilha. Zero mantém os avisos até a limpeza manual.</summary>
     public int InboxAutoClearMinutes
@@ -280,10 +330,19 @@ public class AppSettings
     public bool MonitorMicrophone { get; set; } = true;
     /// <summary>Microfone em uso (chamada, reunião) liga o Não perturbar e segura os banners até o app soltar o microfone.</summary>
     public bool MicDnd { get; set; } = true;
-    /// <summary>O Orb fica ouvindo o chamado "E aí, Orb". Desligado, só ouve quando o usuário aperta o atalho ou o microfone.</summary>
+    /// <summary>O Orb fica ouvindo o chamado "Orb". Desligado, só ouve quando o usuário aperta o atalho ou o microfone.</summary>
     public bool OrbAlways { get; set; }
     /// <summary>Depois de responder a um pedido falado, ouve mais um pouco sem precisar do chamado.</summary>
     public bool OrbFollow { get; set; } = true;
+    /// <summary>O Orb responde em voz alta aos pedidos falados.</summary>
+    public bool OrbAloud { get; set; }
+    /// <summary>Qual das vozes de <see cref="OrbVoice.Names"/>, e o volume dela, de 0 a 1.</summary>
+    public int OrbVoiceKind { get; set; }
+    public double OrbVoiceVolume { get; set; } = .8;
+    /// <summary>A pessoa aceitou que o áudio dos pedidos vá para a Microsoft virar texto (ver OnlineEar).</summary>
+    public bool OrbOnline { get; set; }
+    /// <summary>A pessoa aceitou que a IA dela ouça de novo o pedido que o ouvido do PC não entendeu (ver OrbService.BetterAsync).</summary>
+    public bool OrbAiListens { get; set; }
     /// <summary>As mensagens que o Orb escreve começam com minúscula, e sem ponto final (ver OrbText).</summary>
     public bool OrbLower { get; set; }
     public bool OrbNoStop { get; set; }
@@ -295,14 +354,16 @@ public class AppSettings
     public string OrbAiVoice { get; set; } = "";
     /// <summary>Tela escolhida no widget Monitores (<see cref="DisplayDevice.Key"/>); null = o primeiro secundário.</summary>
     public string? HomeMonitor { get; set; }
+    /// <summary>Na seção Sistema, mexer no brilho de uma tela muda o das outras junto.</summary>
+    public bool LinkScreens { get; set; }
     /// <summary>No arquivo continua com o nome do Ditado, que o Orb substituiu: quem trocou a combinação fica com a dele.</summary>
     [System.Text.Json.Serialization.JsonPropertyName("DictationHotkey")]
     public string OrbHotkey { get; set; } = "Ctrl+Alt+D";
     public string ToggleHotkey { get; set; } = "Ctrl+Alt+E";
     /// <summary>Atalho global da captura rápida (nova nota sem abrir a ilha por inteiro). Vazio desliga.</summary>
     public string CaptureHotkey { get; set; } = "Ctrl+Alt+N";
-    /// <summary>Rotinas salvas, uma por linha: "Nome = dnd on; page focus". Viram comandos na paleta (Ctrl+K).</summary>
-    public string Routines { get; set; } = "Foco = dnd on; timer 25m start; page focus";
+    /// <summary>As rotinas saíram do app. O texto de quem escreveu alguma fica guardado, sem uso, para não se perder.</summary>
+    public string Routines { get; set; } = "";
     public string LastCameraId { get; set; } = "";
 
     public bool IsOn(string module) => !Modules.TryGetValue(module == "files" ? "clipboard" : module, out var v) || v;
@@ -329,6 +390,9 @@ public static class Settings
 {
     /// <summary>Falta a resposta sobre a internet. Nas ferramentas só aparece com --welcome (ShowOnline).</summary>
     public static bool OnlinePending => !Current.OnlineAsked && (!Ephemeral || ShowOnline);
+    /// <summary>Falta escolher se só a ilha avisa. Sem os avisos do Windows na ilha, não há o que perguntar.</summary>
+    public static bool AlertsPending => Current is { OnlyIslandAsked: false, OnlyIslandNotifies: false, ListenWindowsNotifications: true, BannerEnabled: true }
+        && Current.IsOn("inbox") && (!Ephemeral || ShowOnline);
     internal static bool ShowOnline;
 
     // A medição antiga podia gravar media=false. Após a migração vale a escolha do usuário.
@@ -424,6 +488,35 @@ public static class Settings
         }
     }
 
+    /// <summary>
+    /// O que a ilha mudou no Windows e ainda tem de devolver: os balões dos outros aplicativos e o mudo do PC. Não é preferência:
+    /// trocar os ajustes (modo seguro, padrões, backup) sem levar isto deixaria os aplicativos calados para sempre.
+    /// </summary>
+    /// <param name="Last">As versões que rodaram neste PC: as de outro fariam o "Voltar" oferecer uma que nunca esteve aqui, até uma sem correções.</param>
+    internal sealed record Owed(Dictionary<string, BannerState> Banners, bool MutedPc, string Last = "", string Previous = "")
+    {
+        internal void Give(AppSettings s) => (s.WindowsBannersBefore, s.DndMutedPc, s.LastRunVersion, s.PreviousVersion) = (Banners, MutedPc, Last, Previous);
+
+        /// <summary>Lê só isto, sem depender do resto do arquivo; com ele ilegível, vale a cópia. Sem nenhum dos dois, não deve nada.</summary>
+        internal static Owed Read(string path) => One(path) ?? One(path + ".bak") ?? new(new(), false);
+
+        static Owed? One(string path)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(AtRest.Text(File.ReadAllBytes(path)));
+                return new(doc.RootElement.TryGetProperty(nameof(AppSettings.WindowsBannersBefore), out var b) ? b.Deserialize<Dictionary<string, BannerState>>(JsonOpt) ?? new() : new(),
+                    doc.RootElement.TryGetProperty(nameof(AppSettings.DndMutedPc), out var m) && m.ValueKind == JsonValueKind.True,
+                    Text(nameof(AppSettings.LastRunVersion)), Text(nameof(AppSettings.PreviousVersion)));
+                string Text(string name) => doc.RootElement.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or System.Security.Cryptography.CryptographicException) { return null; }
+        }
+    }
+
+    /// <summary>A dívida deste PC enquanto um backup troca o arquivo; a próxima leitura a devolve aos ajustes.</summary>
+    internal static Owed? Carried;
+
     static void LoadCore(bool safe, bool preserveCurrent = false)
     {
         SettingsWrite.Cancel();
@@ -439,10 +532,12 @@ public static class Settings
                     catch (Exception e) { Log.Write("settings backup: " + e.Message); }
                 }
                 Current = new();
+                if (!Ephemeral) Carried ??= Owed.Read(FilePath);
             }
             else if (!preserveCurrent) Current = AtomicFile.ReadJson<AppSettings>(FilePath);
         }
         catch (Exception e) { Log.Write(e); }
+        if (Carried is { } owed && !Ephemeral) { Carried = null; owed.Give(Current); dirty = true; }
         if (Current.SettingsVersion < 1)
         {
             // v2.4: quem já usava "Expandir ao clicar" não quer que o hover continue abrindo a ilha.
@@ -522,6 +617,8 @@ public static class Settings
         home.AddRange(HomeWidgets.All.Select(w => w.Id).Where(id => !home.Contains(id)));
         Current.HomeOrder = home;
         Current.CardOrder ??= new();
+        Current.LightOff ??= new();
+        LightMode.Reconcile(Current);
         Current.GameProfiles ??= new();
         Current.GameProfiles.RemoveAll(p => string.IsNullOrWhiteSpace(p?.App));
         // A ordem do Início está no arquivo duas vezes (HomeOrder e CardOrder["home"]) e só a primeira era
@@ -541,6 +638,7 @@ public static class Settings
     /// <summary>Chame depois de alterar qualquer valor: salva (com debounce) e avisa a interface.</summary>
     public static void Apply(SettingsChange kind = SettingsChange.All)
     {
+        LightMode.Reconcile(Current);
         if (ChangedKind is { } kindHandlers)
             foreach (Action<SettingsChange> handler in kindHandlers.GetInvocationList())
                 try { handler(kind); }
@@ -638,8 +736,7 @@ public static class Settings
             Current = new();
             LoadCore(Ephemeral);
             // Histórico de versões não é preferência: sem ele, quem voltou de uma versão ruim a recebia de novo.
-            Current.LastRunVersion = old.LastRunVersion;
-            Current.PreviousVersion = old.PreviousVersion;
+            new Owed(old.WindowsBannersBefore, old.DndMutedPc, old.LastRunVersion, old.PreviousVersion).Give(Current);
             (Current.NewsSeen, Current.NewsTold) = (old.NewsSeen, old.NewsTold);
             Current.UpdateHoldVersion = old.UpdateHoldVersion;
             Current.UpdateNotifiedTag = old.UpdateNotifiedTag;
@@ -695,7 +792,7 @@ public static class Settings
         catch (FileNotFoundException) { return; }
         catch (DirectoryNotFoundException) { return; }
         var stores = new[] { "notes.json", "tasks.json", "events.json", "tray.json", "water.json",
-            "focus-history.json", "clipboard.json", "clipboard.bin", ContactsStore.FileName, TzOrbity.OrbAi.FileName, CallEar.FileName };
+            "focus-history.json", "clipboard.json", "clipboard.bin", ContactsStore.FileName, TzOrbity.OrbAi.FileName, CallEar.FileName, DiscordVault.FileName };
         var names = stores.Concat(new[] { "restore.pending.zip", "restore.journal", "restore.journal.tmp",
             "log.txt", "log.txt.1", "log.txt.2", "log.1.txt", "log.2.txt", "doctor.txt" }).ToArray();
         var errors = new List<Exception>();
@@ -810,6 +907,15 @@ internal sealed class PendingJsonWrite(string path, Action? clearData = null)
     public void Schedule<T>(T data, int delay)
     {
         Capture(data);
+        Arm(delay, 5);
+    }
+
+    /// <summary>Nos testes, menos espera entre uma tentativa e outra.</summary>
+    internal static int RetryMs = 5000;
+
+    // Um antivírus ou um backup pode segurar o arquivo por um instante: sem tentar de novo, a mudança só iria ao disco na próxima ou na saída.
+    void Arm(int delay, int tries)
+    {
         long generation = _generation;
         _timer = new System.Threading.Timer(_ =>
         {
@@ -817,7 +923,11 @@ internal sealed class PendingJsonWrite(string path, Action? clearData = null)
             {
                 if (generation != _generation || Settings.Ephemeral) return;
                 try { Flush(); }
-                catch (Exception e) { Log.Write(e); }
+                catch (Exception e)
+                {
+                    Log.Write(e);
+                    if (tries > 1 && _pending != null) Arm(RetryMs, tries - 1);
+                }
             }
         }, null, delay, System.Threading.Timeout.Infinite);
     }
@@ -861,6 +971,10 @@ public static class Log
     static readonly object Gate = new();
     static long _size = -1;
     static bool _fileWritesSuppressed;
+    // A mesma linha sem parar (um laço) apagaria, pela rotação, justamente o que explica o defeito.
+    const int MaxSame = 50;
+    static string _lastText = "";
+    static int _same;
 
     // Excluir os dados encerra a gravação de logs, inclusive de serviços ainda finalizando tarefas.
     internal static void SuppressFileWrites(bool suppress)
@@ -873,10 +987,13 @@ public static class Log
         try
         {
             string path = Path.Combine(Settings.DataDir, "log.txt");
-            string line = $"[{DateTime.Now:s}] {Diagnostics.Sanitize(o?.ToString() ?? "")}\n";
+            string text = Diagnostics.Sanitize(o?.ToString() ?? "");
+            string line = $"[{DateTime.Now:s}] {text}\n";
             lock (Gate)
             {
-                if (!_fileWritesSuppressed)
+                _same = text == _lastText ? _same + 1 : 0;
+                _lastText = text;
+                if (!_fileWritesSuppressed && _same < MaxSame)
                 {
                     if (_size < 0) _size = File.Exists(path) ? new FileInfo(path).Length : 0;
                     if (_size >= MaxBytes) { Rotate(path); _size = 0; }
@@ -966,8 +1083,9 @@ public static class Modules
         new("mixer", "\uE767", "Mixer de volume"),
         new("system", "\uE772", "Sistema"),
         new("ai", "AI", "Agentes de IA"),
+        new("discord", "\uE717", "Discord"),
         new("mirror", "\uE722", "Espelho"),
-        new("orb", "\uE720", "E aí, Orb"),
+        new("orb", "\uE720", "Orb"),
     };
 
     internal static void MigrateShelf(AppSettings s)
@@ -992,24 +1110,23 @@ public static class Modules
     /// <summary>Ids na ordem escolhida pelo usuário (Configurações &gt; Módulos).</summary>
     public static IEnumerable<string> Order() => Ordering.Resolve(Settings.Current.NavOrder, All.Select(m => m.Id));
 
-    public static void Move(string id, int delta)
+    /// <summary>
+    /// A ordem inteira com <paramref name="id"/> na posição <paramref name="at"/> entre as seções à mostra. Entra logo depois
+    /// da vizinha visível de cima, e as ocultas não andam: assim cada uma volta para o lugar de onde saiu.
+    /// </summary>
+    public static List<string> Place(IEnumerable<string> order, Func<string, bool> shown, string id, int at)
     {
-        if (Ordering.Swap(Order(), id, delta) is not { } list) return;
-        Commit(list);
-    }
-
-    /// <summary>Move o módulo para uma posição final da barra (arrastar em Configurações &gt; Módulos).</summary>
-    public static void MoveTo(string id, int index)
-    {
-        if (Ordering.MoveTo(Order(), id, index) is not { } list) return;
-        Commit(list);
-    }
-
-    /// <summary>Grava a ordem inteira: arrastar, menu e o Desfazer passam todos por aqui.</summary>
-    public static void Commit(IEnumerable<string> order)
-    {
-        Settings.Current.NavOrder = order.ToList();
-        Settings.Apply(SettingsChange.Modules);
+        var full = order.ToList();
+        int now = full.Where(shown).ToList().IndexOf(id);
+        if (now < 0) return full;
+        var seen = full.Where(x => x != id && shown(x)).ToList();
+        at = Math.Clamp(at, 0, seen.Count);
+        if (at == now) return full;
+        full.Remove(id);
+        // No topo entra logo antes da primeira visível: antes das ocultas do começo ela as empurraria para baixo.
+        int slot = at > 0 ? full.IndexOf(seen[at - 1]) + 1 : seen.Count > 0 ? full.IndexOf(seen[0]) : 0;
+        full.Insert(slot, id);
+        return full;
     }
 }
 
@@ -1058,10 +1175,6 @@ public static class HomeWidgets
         CardCatalog.SyncHomeNatives();
         Settings.Apply(SettingsChange.Modules);
     }
-
-
-    /// <summary>Seção onde o cartão está hoje ("home" = a grade do Início), para a lista não mentir sobre ele.</summary>
-    public static string Section(string id) => CardCatalog.HostOf("home." + id);
 }
 
 public class InboxItem
@@ -1072,8 +1185,12 @@ public class InboxItem
     public string Text { get; set; } = "";
     public DateTime Time { get; set; } = DateTime.Now;
     public bool Important { get; set; }
+    /// <summary>Já esteve à vista na página Notificações: a bolinha de novo some.</summary>
+    public bool Seen { get; set; }
     /// <summary>Ação ao tocar no banner (ex.: "update"); vazio = abrir o Inbox.</summary>
     public string Action { get; set; } = "";
+    /// <summary>O aplicativo do Windows que avisou: tocar no aviso o abre. Vazio = aviso da própria ilha.</summary>
+    public string AppId { get; set; } = "";
     /// <summary>Com quem é a conversa do WhatsApp que dá para responder pela ilha; vazio = aviso comum. Vale mesmo com o conteúdo oculto.</summary>
     public string Reply { get; set; } = "";
     /// <summary>A foto de quem escreveu, que chega depois do aviso; null (ou resultado null) = o balão fica com as iniciais.</summary>
@@ -1123,8 +1240,7 @@ public static class Hub
         => manual || (focusDnd && pomoFocus) || (micDnd && micInUse);
 
     /// <summary>true quando alguma das regras do <see cref="DndRule"/> está valendo agora.</summary>
-    public static bool DndActive => DndRule(Settings.Current.ManualDnd, Settings.Current.FocusDnd,
-        Svc.Focus.Pomo.Running && Svc.Focus.Pomo.Phase == FocusPhase.Focus, Settings.Current.MicDnd, Callers(Svc.Audio.MicApps).Count > 0);
+    public static bool DndActive => Dnd.Active;
 
     /// <summary>
     /// Programas que ficam com o microfone aberto o tempo todo: tratam o som, gravam a tela ou são a fala do próprio Windows. Não
@@ -1140,8 +1256,8 @@ public static class Hub
     {
         var s = Settings.Current;
         if (!s.BannerEnabled) return "\"Mostrar avisos na ilha\" está desligado";
-        if (s.ManualDnd) return "o Não perturbar está ligado";
-        if (s.MicDnd && Callers(Svc.Audio.MicApps) is { Count: > 0 } calls) return "o microfone está em uso por " + string.Join(", ", calls.Take(3));
+        if (Dnd.UserQuiet) return s.DndSoundOnly ? "" : "o Não Perturbe está ligado";
+        if (Dnd.AutoQuiet && s.MicDnd && Callers(Svc.Audio.MicApps) is { Count: > 0 } calls) return "o microfone está em uso por " + string.Join(", ", calls.Take(3));
         if (DndActive) return "o foco está em andamento";
         return Game.HoldBanners ? "o modo jogo está segurando os avisos" : "";
     }
@@ -1174,7 +1290,7 @@ public static class Hub
         HeldChanged?.Invoke();
     }
 
-    public static void Notify(string source, string title, string text, bool important = false, bool banner = true, bool bypassDnd = false, string reply = "", Task<ImageSource?>? photo = null, Task<ImageSource?>? icon = null, string action = "")
+    public static void Notify(string source, string title, string text, bool important = false, bool banner = true, bool bypassDnd = false, string reply = "", Task<ImageSource?>? photo = null, Task<ImageSource?>? icon = null, string action = "", string appId = "")
     {
         // Quase tudo aqui veio de outro programa. O "reply" fica como veio: é o nome que o WhatsApp mostra.
         (source, title, text) = (Outside.Line(source, 60), Outside.Line(title), Outside.Body(text));
@@ -1182,18 +1298,21 @@ public static class Hub
         {
             Application.Current.Dispatcher.Invoke(() =>
             {
-                var it = new InboxItem { Source = source, Title = title, Text = text, Important = important, Reply = reply, Photo = photo, Icon = icon, Action = action };
+                var it = new InboxItem { Source = source, Title = title, Text = text, Important = important, Reply = reply, Photo = photo, Icon = icon, Action = action, AppId = appId };
                 Inbox.Insert(0, it);
                 while (Inbox.Count > 200) RemoveInboxItem(Inbox[^1]);
                 if (!banner || !Settings.Current.BannerEnabled) return;
-                if (!bypassDnd && source != "Bateria" && HoldActive)   // bateria crítica nunca fica retida
-                 { _held.Add(it); _dndWas = true; HeldChanged?.Invoke(); return; }
-                SoundFx.Alarm();
-                Banner?.Invoke(it);
+                var verdict = HoldActive ? Dnd.Judge(Settings.Current, source, title, bypassDnd, Dnd.UserQuiet, DateTime.UtcNow, action) : Dnd.Verdict.Ring;
+                if (verdict == Dnd.Verdict.Hold) { _held.Add(it); _dndWas = true; HeldChanged?.Invoke(); return; }
+                if (verdict == Dnd.Verdict.Ring && !(appId.StartsWith("agent:", StringComparison.Ordinal) && Approvals.Waiting(appId[6..]))) SoundFx.Alarm();      // o cartão já tocou
+                if (TakeOver?.Invoke(it) != true) Banner?.Invoke(it);
             });
         }
         catch (Exception e) { Log.Write(e); }
     }
+
+    /// <summary>Quem mostra um aviso do seu jeito devolve true e o balão não sai. O Inbox e o som são os de sempre.</summary>
+    internal static Func<InboxItem, bool>? TakeOver;
 
     /// <summary>
     /// Chamado a cada mudança que mexe no Não perturbar (foco, microfone, manual): se ele acabou, entrega o
@@ -1202,8 +1321,9 @@ public static class Hub
     public static void EvaluateDnd()
     {
         bool now = HoldActive;
-        if (_dndWas && !now) { var held = TakeHeld(); if (held.Count > 0) Banner?.Invoke(Summary(held)); }
+        if (_dndWas && !now) { var held = TakeHeld(); if (held.Count > 0 && Settings.Current.DndSummary) Banner?.Invoke(Summary(held)); }
         _dndWas = now;
+        Dnd.Sync();
     }
 
     /// <summary>Esvazia a fila de retidos (usado quando o próprio aviso de fim de foco vai carregar o resumo).</summary>
@@ -1220,20 +1340,22 @@ public static class Hub
         string who = names.Count switch { 0 => "", 1 => names[0], 2 => $"{names[0]} e {names[1]}", _ => $"{names[0]}, {names[1]} e mais {names.Count - 2}" };
         return new InboxItem
         {
-            Source = "Não perturbar",
+            Source = "Não Perturbe",
             Title = held.Count == 1 ? "1 notificação esperando" : $"{held.Count} notificações esperando",
             Text = who.Length > 0 ? $"{who} — toque para ver" : "Toque para ver",
             Important = true
         };
     }
 
-    static readonly Queue<long> _fromPrograms = new();
+    static readonly Queue<long> _fromPrograms = new(), _fromAgents = new();
     /// <summary>Um programa em laço não toma a ilha: passam 5 balões a cada 10 s, e o resto vai direto para a lista.</summary>
-    internal static bool Room(long now)
+    /// <param name="agents">Os agentes contam à parte: um script em laço não pode calar o pedido de um deles.</param>
+    internal static bool Room(long now, bool agents = false)
     {
-        while (_fromPrograms.Count > 0 && now - _fromPrograms.Peek() >= 10_000) _fromPrograms.Dequeue();
-        if (_fromPrograms.Count >= 5) return false;
-        _fromPrograms.Enqueue(now);
+        var shown = agents ? _fromAgents : _fromPrograms;
+        while (shown.Count > 0 && now - shown.Peek() >= 10_000) shown.Dequeue();
+        if (shown.Count >= 5) return false;
+        shown.Enqueue(now);
         return true;
     }
 
@@ -1273,18 +1395,14 @@ public static class Hub
                 break;
             case "dnd":
             {
-                bool on = m.Mode switch { "on" => true, "off" => false, _ => !Settings.Current.ManualDnd };
-                Settings.Current.ManualDnd = on;
-                Settings.Save();
-                EvaluateDnd();
-                Notify("Não perturbar", on ? "Ativado" : "Desativado", on ? "Os banners ficam retidos até você desligar." : "Banners voltam a aparecer.", false, true, true);
+                bool on = m.Mode switch { "on" => true, "off" => false, _ => !Dnd.Active };
+                if (on) Dnd.On(Dnd.UntilOff); else Dnd.Off();
+                // A resposta aparece calada e não entra na lista: é o próprio silêncio se apresentando.
+                Banner?.Invoke(new InboxItem { Source = "Não Perturbe", Title = on ? "Ativado" : "Desativado", Text = on ? "Os avisos esperam até você desligar." : "Os avisos voltam a aparecer." });
                 break;
             }
             case "page":
                 if (!string.IsNullOrWhiteSpace(m.Mode)) IslandWindow.Instance?.OpenPage(m.Mode!);
-                break;
-            case "routine":
-                RunRoutine(m.Mode);
                 break;
             case "media":
                 switch (m.Mode)
@@ -1297,27 +1415,5 @@ public static class Hub
                 }
                 break;
         }
-    }
-
-    /// <summary>Roda uma rotina: nome salvo em Configurações → Atalhos, ou os passos escritos na hora.</summary>
-    public static void RunRoutine(string? text)
-    {
-        // Uma rotina pode chamar outra; uma que chame a si mesma estouraria a pilha e fecharia o app.
-        if (_routineDepth >= 3) return;
-        _routineDepth++;
-        try { RunSteps(text); }
-        finally { _routineDepth--; }
-    }
-    static int _routineDepth;
-
-    static void RunSteps(string? text)
-    {
-        var steps = Routine.Resolve(text, Settings.Current.Routines);
-        if (steps.Count == 0)
-        {
-            Notify("Rotina", "Nada para executar", "Escreva comandos como \"dnd on; page focus\".", true, true, true);
-            return;
-        }
-        foreach (var s in steps.Take(50)) HandleIpc(s);
     }
 }

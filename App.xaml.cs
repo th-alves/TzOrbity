@@ -14,6 +14,7 @@ public partial class App : Application
     Action<string, int>? _diagnosticsRecurring;
     internal bool RestartForUpdate;   // o app está saindo para o Velopack aplicar a atualização
     bool _primary;                    // esta é a instância dona da ilha (só ela mexe na marca de abertura)
+    bool _islandUp;
     bool _runningMark;                // esta sessão gravou running.state (aviso de fechamento inesperado)
     volatile bool _exiting;
     int _bench;                       // segundos de medição (--bench); 0 = execução normal
@@ -45,6 +46,8 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         Hardening.Apply();
+        // Um agente esperando uma decisão: leva o pedido à ilha aberta e sai. Antes do resto, e sem escrever mais nada na saída.
+        if (e.Args is ["--approve", var asking, ..]) { Approval.RunHook(asking); Environment.Exit(0); }
         ScreenCapture.WatchMenus();
         var args = Cli.Switches(e.Args);
         // Ferramentas nunca aplicam uma atualização pendente da instalação real.
@@ -52,13 +55,15 @@ public partial class App : Application
         bool tool = args.Contains("--doctor") || args.Contains("--bench") || args.Contains("--smoke")
             || args.Contains("--soak") || args.Contains("--pages") || args.Contains("--paint") || args.Contains("--endurance")
             || args.Contains("--fault") || Shot.Parse(args) != null;
+        if (tool) IslandWindow.IdleFor = () => 0;      // medir com a cadeira vazia tem de dar o mesmo
         // Sem --shot, os testes de voz abririam a ilha de verdade, com os dados do usuário.
         if (args.Contains("--voice") && !tool) { Shutdown(2); return; }
         // Instalado pela Store, a pasta é só de leitura e quem atualiza é ela.
         // Com --veloapp-… é o próprio Velopack avisando de uma troca, com prazo para responder: não há o que aplicar nem conferir.
         if (!tool && !Packaged.Is) Velopack.VelopackApp.Build().SetAutoApplyOnStartup(!e.Args.Any(a => a.StartsWith("--veloapp-")) && UpdateSeal.Clean(
-            Path.Combine(AppContext.BaseDirectory, "..", "packages"), UpdateService.CurrentText, UpdateKeys.All, UpdateKeys.LastWithout)).Run();
+            Path.Combine(AppContext.BaseDirectory, "..", "packages"), UpdateService.CurrentText, UpdateKeys.For, UpdateKeys.LastWithout)).OnBeforeUninstallFastCallback(_ => Uninstall.Run()).Run();
         base.OnStartup(e);
+        PopupStyle.Apply(this);
         // --software: desenha sem placa de vídeo, como num PC fraco ou numa máquina virtual.
         if (tool && args.Contains("--software")) RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
         // --connect-claude|codex|cursor e --disconnect-...
@@ -133,12 +138,22 @@ public partial class App : Application
                 return;
             }
             if (cli is { Type: "agent" }) { Shutdown(); return; }   // hooks não devem iniciar o app sozinhos
+            // Antes de ler ou gravar qualquer dado. A vaga é solta primeiro, senão a cópia comum acharia que já há uma ilha aberta.
+            if (Elevation.Wanted(e.Args))
+            {
+                _mutex.Dispose();
+                _mutex = null;
+                if (Elevation.Reopen(e.Args)) { Shutdown(); return; }
+                _mutex = new Mutex(true, Rebrand.InstallId + ".SingleInstance", out first);
+                if (!first) { Shutdown(); return; }
+            }
             // Um script pode abrir o app de qualquer pasta: sem isto ela ficaria presa, e um programa plantado nela seria achado antes do verdadeiro.
             Environment.CurrentDirectory = Environment.SystemDirectory;
         }
 
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
-        DispatcherUnhandledException += (_, ex) => { Log.Write(ex.Exception); ex.Handled = true; };
+        // Antes de a ilha existir, engolir o erro deixaria um processo vivo, sem janela e sem como fechar: ele sai, com a causa anotada.
+        DispatcherUnhandledException += (_, ex) => { Log.Write(ex.Exception); ex.Handled = _islandUp || !_runningMark; };
         // Tarefas sem await cujo erro só apareceria no GC também entram no log e no Diagnóstico.
         TaskScheduler.UnobservedTaskException += (_, ex) => { Log.Write(ex.Exception); ex.SetObserved(); };
         AppDomain.CurrentDomain.UnhandledException += (_, ex) =>
@@ -174,6 +189,8 @@ public partial class App : Application
         if (_runningMark) BootGuard.MarkRunning(Settings.DataDir);
         int bootFails = _runningMark ? BootGuard.RegisterAttempt(Settings.DataDir, UpdateService.CurrentText) : 0;
         bool safeMode = args.Contains("--safe-mode") || bootFails >= BootGuard.Limit;
+        if (Elevation.Problem is { } stuck) Log.Write(stuck);
+        else if (args.Contains(Elevation.Mark)) Log.Write("estava aberta como administrador: reaberta sem ele");
         if (safeMode) Log.Write($"abertura em modo seguro ({bootFails} tentativas seguidas sem fechar)");
         // Ferramentas não gravam ajustes: --no-media/--size/--look valem só nesta execução.
         if (!Settings.Ephemeral) Settings.Load(safeMode);
@@ -229,6 +246,8 @@ public partial class App : Application
         Settings.Changed += _settingsChanged;
         var startup = _bench > 0 ? Stopwatch.StartNew() : null;
         Svc.Start();
+        Dnd.Start();
+        WindowsBanners.Start();
         double servicesMs = startup?.Elapsed.TotalMilliseconds ?? 0;
         var win = new IslandWindow();
         if (startup != null) MeasureStartup(win, startup.Elapsed.TotalMilliseconds - servicesMs, servicesMs);
@@ -241,7 +260,11 @@ public partial class App : Application
             Svc.StartSecondary();
         }
         win.ContentRendered += StartSecondaryOnce;
+        // Outro programa (o Gerenciador de Tarefas, um instalador) pode fechar só a janela: sem ela o app sai por inteiro e
+        // devolve o que mudou no Windows. Numa saída normal, em que ela fecha por último, o segundo pedido não faz nada.
+        win.Closed += (_, _) => { Log.Write("a janela da ilha fechou"); Shutdown(); };
         win.Show();
+        _islandUp = true;
         win.WatchNews();
         win.WatchWelcome();
         // Auto-diagnóstico de "a ilha não aparece": um ajuste salvo que impede o desenho (tamanho zero, opacidade
@@ -259,6 +282,7 @@ public partial class App : Application
                     important: true, bypassDnd: true);
         }, System.Windows.Threading.DispatcherPriority.Loaded);
         if (_runningMark) Ipc.StartServer(m => Dispatcher.InvokeAsync(() => Hub.HandleIpc(m)));
+        if (_runningMark) Approval.Serve(Approvals.Ask, CancellationToken.None);
         if (!Settings.Ephemeral) SetupTray();
         // Erro repetido deixa de degradar em silêncio: avisa na ilha e aponta o caminho do relatório.
         // No máximo 3 avisos por sessão — uma tempestade de erros não pode virar uma tempestade de banners.
@@ -295,19 +319,28 @@ public partial class App : Application
             Hub.Notify("TzOrbity", "Dados recuperados de uma cópia", $"{FriendlyNames(recovered)}: o arquivo não abriu e voltou a cópia anterior. Confira o que mudou por último.", important: true);
         if (restored > 0) Hub.Notify("TzOrbity", "Restauração concluída", $"{restored} arquivos restaurados.");
         if (restored < 0) Hub.Notify("TzOrbity", "Restauração cancelada", "Os dados anteriores foram mantidos. Confira o backup e tente novamente.", important: true);
-        // Também com ele desligado: os antigos continuam no disco e precisam ser cifrados.
-        if (_runningMark)
-        {
-            try
-            {
-                Settings.FlushAll();
-                ClipboardService.WaitForImages();
-                _backup = Task.Run(() => Backup.AutoBackupIfDue());
-            }
-            catch (Exception error) { Log.Write(error); }
-        }
+        DailyBackup();
         if (_doctor) { Svc.StartSecondaryNow(); StartDoctor(); }
         else if (_bench > 0) StartBench(e.Args.Contains("--expanded"), e.Args);
+    }
+
+    DateTime _backedUp;
+
+    /// <summary>
+    /// A cópia do dia: ao abrir e, para quem só suspende o PC e nunca fecha a ilha, logo que o dia vira.
+    /// Também com ela desligada: os antigos continuam no disco e precisam ser cifrados.
+    /// </summary>
+    internal void DailyBackup()
+    {
+        if (!_runningMark || _backedUp == DateTime.Today || !_backup.IsCompleted) return;
+        _backedUp = DateTime.Today;
+        try
+        {
+            Settings.FlushAll();
+            ClipboardService.WaitForImages();
+            _backup = Task.Run(() => Backup.AutoBackupIfDue());
+        }
+        catch (Exception error) { Log.Write(error); }
     }
 
     static string FriendlyNames(IReadOnlyList<string> files) =>
@@ -323,7 +356,7 @@ public partial class App : Application
         return MessageBox.Show($"Não consegui abrir: {names}.\n\n"
             + "Esses dados foram cifrados por outra conta do Windows, ou a senha do Windows foi redefinida (ou os arquivos estragaram).\n\n"
             + "Abrir o TzOrbity sem eles? Nada é apagado: os arquivos ficam guardados na pasta de dados, com \".locked\" no nome. "
-            + "Depois você pode importar um backup com senha ou portátil.\n\n"
+            + "Depois você pode importar um backup exportado com ou sem senha.\n\n"
             + "Sim: abrir sem eles. Não: fechar e deixar como está.",
             "TzOrbity", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
     }
@@ -563,6 +596,10 @@ public partial class App : Application
         // --no-media: o repouso recolhido sem SMTC (o canal tocando de propósito conta quadros e não é "ocioso").
         // Desliga o serviço só neste processo, sem mexer no módulo nem no settings.json.
         if (args.Contains("--no-media")) MediaService.Suppressed = true;
+        // --off vidro,ondas: mede (ou fotografa) sem esses ajustes pesados; --light: com o modo leve inteiro.
+        if (Settings.Ephemeral && Array.IndexOf(args, "--off") is >= 0 and var off && off + 1 < args.Length)
+            foreach (var item in LightMode.All.Where(x => args[off + 1].Split(',').Contains(x.Id))) item.Set(Settings.Current, false);
+        if (Settings.Ephemeral && args.Contains("--light")) LightMode.Switch(Settings.Current, true);
         int i = Array.IndexOf(args, "--size");
         if (i < 0 || i + 1 >= args.Length) return;
         string v = args[i + 1].Trim().ToLowerInvariant();
@@ -610,9 +647,11 @@ public partial class App : Application
         int hi = Array.IndexOf(args, "--welcome");
         if (hi >= 0)
         {
-            Settings.Current.OnlineAsked = false;
+            Settings.Current.OnlineAsked = Settings.Current.OnlyIslandAsked = Settings.Current.OnlyIslandNotifies = false;
             Settings.ShowOnline = true;
             if (hi + 1 < args.Length && int.TryParse(args[hi + 1], out int step)) Welcome.First = step - 1;
+            // --welcome atualizou: quem já respondeu sobre a internet vê só a pergunta dos avisos.
+            if (hi + 1 < args.Length && args[hi + 1] == "atualizou") Settings.Current.OnlineAsked = true;
         }
         // --all-modules: fotografa com todos os módulos ligados (não grava nada no settings.json).
         if (args.Contains("--all-modules"))
@@ -672,6 +711,11 @@ public partial class App : Application
 
         // --home-edit: atalho de edição do Início e a engrenagem do topo, com o teclado da janela.
         if (args.Contains("--escape")) { RunEscape(); return; }
+        // --gap: atravessar o vão entre a ilha e a barra não fecha a ilha. O ponteiro é de mentira; o mouse da pessoa não se mexe.
+        if (args.Contains("--gap")) { RunGap(); return; }
+        if (args.Contains("--maos")) { RunHands(shot.Dir, args); return; }
+        // --seek: a barra de tempo da mídia, com o mouse de verdade e um player de ensaio; --seek --live: com o player aberto no PC.
+        if (args.Contains("--seek")) { RunSeek(shot.Dir, args.Contains("--live")); return; }
         if (args.Contains("--home-edit")) { RunHomeEdit(shot.Dir); return; }
         // --camera: o que a webcam deixa trocar, sem iniciar o vídeo (nenhum quadro é lido).
         if (args.Contains("--camera")) { RunCamera(); return; }
@@ -686,7 +730,7 @@ public partial class App : Application
         const bool sends = false;
 #endif
         if (args.Contains("--voice")) WhatsApp.Search = (_, _, _, _, _) => Task.FromResult(new WhatsAppFound(WhatsAppPick.Unseen, Array.Empty<string>()));
-        if (args.Contains("--voice")) { if (args.Contains("ouvir")) RunListen(); else if (args.Contains("chamado")) RunCall(); else if (args.Contains("brilho")) RunVoiceBrightness(); else if (args.Contains("troca")) RunSwap(); else if (args.Contains("leitura")) RunReading(); else if (Array.IndexOf(args, "whatsapp-ilha") is >= 0 and var wi && wi + 1 < args.Length && sends) RunWhatsAppChat(args[wi + 1]); else if (Array.IndexOf(args, "whatsapp") is >= 0 and var wa && wa + 1 < args.Length) RunWhatsApp(args[wa + 1], sends && args.Contains("enviar")); else RunVoice(); return; }
+        if (args.Contains("--voice")) { if (args.Contains("proprio")) RunOwn(); else if (args.Contains("ouvir")) RunListen(); else if (args.Contains("chamado")) RunCall(); else if (args.Contains("brilho")) RunVoiceBrightness(); else if (args.Contains("troca")) RunSwap(); else if (args.Contains("leitura")) RunReading(); else if (args.Contains("livre")) RunFree(); else if (Array.IndexOf(args, "whatsapp-ilha") is >= 0 and var wi && wi + 1 < args.Length && sends) RunWhatsAppChat(args[wi + 1]); else if (Array.IndexOf(args, "whatsapp") is >= 0 and var wa && wa + 1 < args.Length) RunWhatsApp(args[wa + 1], sends && args.Contains("enviar")); else RunVoice(); return; }
         // --sections: Espelho crescendo e rolagem das seções, na tela de verdade.
         if (args.Contains("--sections")) { RunSections(shot.Dir); return; }
         // --bond: descolar/grudar na borda da tela, quadro a quadro, sem mexer no mouse.
@@ -708,6 +752,7 @@ public partial class App : Application
         if (args.Contains("--news"))
         {
             Settings.Current.NewsSeen = "1.0.0";
+            Settings.Current.NewsTold = "";
             if (args.Contains("--live")) { RunNewsLive(shot.Dir); return; }
         }
 
@@ -716,7 +761,7 @@ public partial class App : Application
         // --banner: o balão de notificação quadro a quadro (entrada, contagem, saída) e um de cada origem, offscreen.
         if (args.Contains("--banner"))
         {
-            if (args.Contains("--live")) { if (args.Contains("--reply")) RunReplyLive(shot.Dir); else RunBannerLive(shot.Dir); return; }
+            if (args.Contains("--live")) { if (args.Contains("--letter")) RunLetterLive(shot.Dir); else if (args.Contains("--reply")) RunReplyLive(shot.Dir); else RunBannerLive(shot.Dir); return; }
             int code = 0;
             try { Console.WriteLine("balão: " + RunBannerSheet(shot.Dir, shot.EffectiveScale)); }
             catch (Exception ex) { Log.Write(ex); Console.WriteLine(ex); code = 1; }
@@ -724,12 +769,117 @@ public partial class App : Application
             return;
         }
 
+        // --agent-mini: a mini ilha dos agentes em folhas de contato. Com --live, na tela, com um agente de mentira.
+        if (args.Contains("--agent-mini"))
+        {
+            if (args.Contains("--live")) { if (args.Contains("--turn")) RunAgentTurnLive(shot.Dir); else RunAgentMiniLive(shot.Dir, args); return; }
+            int code = 0;
+            try { Console.WriteLine("agente: " + RunAgentSheet(shot.Dir, shot.EffectiveScale)); }
+            catch (Exception ex) { Log.Write(ex); Console.WriteLine(ex); code = 1; }
+            ExitHarness(code);
+            return;
+        }
+
+        // --agents-page: a seção Agentes de IA em todos os estados, fora da tela.
+        if (args.Contains("--agents-page"))
+        {
+            if (args.Contains("--live")) { RunAgentsPageLive(shot.Dir, args); return; }
+            Dispatcher.InvokeAsync(async () =>
+            {
+                int code = 0;
+                try { await RunAgentsPage(shot.Dir, shot.EffectiveScale); }
+                catch (Exception ex) { Log.Write(ex); Console.WriteLine(ex); code = 1; }
+                ExitHarness(code);
+            }, DispatcherPriority.ApplicationIdle);
+            return;
+        }
+
+        // --costs: quanto gasta cada situação, em ciclos (ver App.Costs.cs).
+        if (args.Contains("--costs"))
+        {
+            Dispatcher.InvokeAsync(async () =>
+            {
+                int code = 0;
+                try { await RunCosts(args); }
+                catch (Exception ex) { Log.Write(ex); Console.WriteLine(ex); code = 1; }
+                ExitHarness(code);
+            }, DispatcherPriority.ApplicationIdle);
+            return;
+        }
+
+        // --virada: a ilha atravessando a meia-noite de verdade (ver App.DayTurn.cs).
+        if (Array.IndexOf(args, "--virada") is >= 0 and var dayAt)
+        {
+            Dispatcher.InvokeAsync(async () =>
+            {
+                int code = 0;
+                try { await RunDayTurn(args.ElementAtOrDefault(dayAt + 1) ?? "agenda", TimeSpan.Parse(Array.IndexOf(args, "--ate") is >= 0 and var until ? args[until + 1] : "0:00", CultureInfo.InvariantCulture)); }
+                catch (Exception ex) { Log.Write(ex); Console.WriteLine(ex); code = 1; }
+                ExitHarness(code);
+            }, DispatcherPriority.ApplicationIdle);
+            return;
+        }
+
+        // --discord: a chamada do Discord em todos os estados, fora da tela e com gente de mentira. Não fala com o Discord.
+        if (args.Contains("--discord"))
+        {
+            Dispatcher.InvokeAsync(async () =>
+            {
+                int code = 0;
+                try { if (args.Contains("--live")) code = await RunDiscordLive(args.Contains("--classic") ? IslandStyle.Classic : IslandStyle.Floating) ? 0 : 1; else await RunDiscordShots(shot.Dir, shot.EffectiveScale); }
+                catch (Exception ex) { Log.Write(ex); Console.WriteLine(ex); code = 1; }
+                ExitHarness(code);
+            }, DispatcherPriority.ApplicationIdle);
+            return;
+        }
+
+        // --mixer-page: o Mixer em todos os estados, fora da tela e com som de mentira. Com --live, na tela; --colors só lê os ícones.
+        if (args.Contains("--mixer-page"))
+        {
+            if (args.Contains("--live") || args.Contains("--colors")) { RunMixerPageLive(shot.Dir, args); return; }
+            Dispatcher.InvokeAsync(async () =>
+            {
+                int code = 0;
+                try { await RunMixerPage(shot.Dir, shot.EffectiveScale); }
+                catch (Exception ex) { Log.Write(ex); Console.WriteLine(ex); code = 1; }
+                ExitHarness(code);
+            }, DispatcherPriority.ApplicationIdle);
+            return;
+        }
+
+        // --lyric-cost: quanto a letra gasta, numa janela fora do monitor e sem teclado.
+        if (args.Contains("--lyric-cost")) { RunLyricCost(); return; }
+
+        // --lyric-stage: a letra da tela cheia em folhas de contato, fora da tela.
+        if (args.Contains("--lyric-stage"))
+        {
+            int code = 0;
+            try { Console.WriteLine("letra: " + RunLyricStageSheet(shot.Dir, shot.EffectiveScale)); }
+            catch (Exception ex) { Log.Write(ex); Console.WriteLine(ex); code = 1; }
+            ExitHarness(code);
+            return;
+        }
+
+        // --media-stage: a mídia em tela cheia na tela de verdade, com música e letra de mentira. Não toma o teclado.
+        if (args.Contains("--media-stage")) { RunMediaStageLive(shot.Dir, args); return; }
+
         // --download: a mini ilha do download, sozinha, com música e com timer. Com --live, um download simulado na tela.
         if (args.Contains("--download"))
         {
             if (args.Contains("--live")) { RunDownloadLive(shot.Dir); return; }
             int code = 0;
             try { Console.WriteLine("download: " + RunDownloadSheet(shot.Dir, shot.EffectiveScale)); }
+            catch (Exception ex) { Log.Write(ex); Console.WriteLine(ex); code = 1; }
+            ExitHarness(code);
+            return;
+        }
+
+        // --mini-orb: folhas do Mini Orb; com --live, ele de verdade na tela.
+        if (args.Contains("--mini-orb"))
+        {
+            if (args.Contains("--live")) { RunMiniOrbLive(shot.Dir); return; }
+            int code = 0;
+            try { foreach (var path in RunMiniOrbSheets(shot.Dir)) Console.WriteLine("mini orb: " + path); }
             catch (Exception ex) { Log.Write(ex); Console.WriteLine(ex); code = 1; }
             ExitHarness(code);
             return;
@@ -828,6 +978,17 @@ public partial class App : Application
                     // O realce só existe no quadro seguinte: sem esta espera a captura de TELA (que copia o quadro
                     // já composto pelo DWM) sai sem ele. O RTB renderiza a árvore na hora e não precisa disto.
                     if (hi >= 0) await Task.Delay(700);
+                    // --board ocultar|arrastar|todas|nenhuma: a página Seções num estado, pelos métodos do gesto.
+                    int bo = Array.IndexOf(args, "--board");
+                    if (bo >= 0 && bo + 1 < args.Length && sw.BoardForTest is { } board)
+                    {
+                        if (args[bo + 1] is "ocultar" or "arrastar") { board.Set("mirror", false); board.Set("orb", false); }
+                        if (args[bo + 1] == "nenhuma") foreach (var m in Modules.All) board.Set(m.Id, false);
+                        await Task.Delay(700);
+                        if (args[bo + 1] == "arrastar") { board.Begin("focus", new Vector(30, 20)); board.DragTo(new Point(60, 275)); }
+                        await Task.Delay(900);
+                        sw.UpdateLayout();
+                    }
                     var root = (FrameworkElement)sw.Content;
                     root.UpdateLayout();
                     // Diagnóstico do texto: janela em camada (WS_EX_LAYERED) ou DPI fracionário explicam texto com AA
@@ -967,6 +1128,9 @@ public partial class App : Application
             m.HasSession = m.Playing = true;
             m.Title = "Faixa de teste"; m.Artist = "TzOrbity";
             m.Cover = new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/TzOrbity;component/Assets/icon-256.png"));
+            // --capa arquivo.png: a mesma faixa com outra arte, para conferir o fundo da página Mídia.
+            int ci = Array.IndexOf(args, "--capa");
+            if (ci >= 0 && ci + 1 < args.Length) m.Cover = new System.Windows.Media.Imaging.BitmapImage(new Uri(System.IO.Path.GetFullPath(args[ci + 1])));
         }
         // --elapsed N: o relógio de --live-* já nasce com N minutos corridos.
         int el = Array.IndexOf(args, "--elapsed");
@@ -1525,8 +1689,21 @@ public partial class App : Application
             win.FollowBanner();
             await Task.Delay(900);
             var tour = win.HomeShown?.Tour;
+            if (!Settings.OnlinePending)
+            {
+                Say(tour?.Step == "avisos", "quem atualizou: o clique abre só a pergunta dos avisos");
+                await Task.Delay(1200);
+                await Task.Run(() => Shot.CaptureArea(handle, dir, "atualizou-avisos", 0));
+                Settings.Current.AnswerAlerts(false);
+                Settings.Apply(SettingsChange.Service);
+                await Task.Delay(1200);
+                Say(win.HomeShown is { Tour: null }, "responder devolve os widgets");
+                win.Close();
+                ExitHarness(ok ? 0 : 1);
+                return;
+            }
             Say(tour?.Step == "abrir", "o clique abre a apresentação");
-            for (int i = 1; i <= 4 && tour != null; i++)
+            for (int i = 1; i <= 5 && tour != null; i++)
             {
                 await Task.Delay(i == 1 ? 1800 : 1200);
                 if (tour.Step == "secoes")
@@ -1538,14 +1715,73 @@ public partial class App : Application
                 }
                 string name = $"passo-{i}-{tour.Step}";
                 await Task.Run(() => Shot.CaptureArea(handle, dir, name, 0));
-                if (i < 4) tour.Next();
+                if (tour.Step == "avisos") Settings.Current.AnswerAlerts(false);
+                if (i < 5) tour.Next();
             }
             Say(tour?.Step == "internet", "termina na pergunta sobre a internet");
             Settings.Current.AnswerOnline(false);
             Settings.Apply(SettingsChange.Service);
             await Task.Delay(1200);
-            Say(win.HomeShown?.Tour == null, "responder devolve os widgets");
+            Say(win.HomeShown is { Tour: null }, "responder devolve os widgets");
             await Task.Run(() => Shot.CaptureArea(handle, dir, "fim", 0));
+            win.Close();
+            code = ok ? 0 : 1;
+        }
+        catch (Exception ex) { Log.Write(ex); Console.WriteLine(ex); }
+        ExitHarness(code);
+    }
+
+    /// <summary>--banner --letter --live: a mensagem do Orb na tela de verdade, com cliques nos botões e um WhatsApp de mentira. Nada é enviado.</summary>
+    async void RunLetterLive(string dir)
+    {
+        int code = 1;
+        try
+        {
+            Directory.CreateDirectory(dir);
+            bool ok = true;
+            void Say(bool good, string what) { ok &= good; Console.WriteLine((good ? "ok     " : "FALHOU ") + what); }
+            Settings.Current.Fullscreen = FullscreenMode.Keep;
+            var sent = new List<string>();
+            WhatsApp.Installed = () => true; WhatsApp.Launch = _ => { };
+            WhatsApp.Search = async (who, _, text, _, _) => { sent.Add($"{who}: {text}"); await Task.Delay(900); return new(WhatsAppPick.Sent, [who], who); };
+            var win = new IslandWindow();
+            win.Show();
+            await Task.Delay(2500);
+            IntPtr handle = new WindowInteropHelper(win).Handle;
+            var card = win.Chat;
+            void Film(string name) => Shot.CaptureArea(handle, dir, name, 0);
+            async Task<bool> Until(Func<bool> what, int ms) { for (int t = 0; t < ms && !what(); t += 40) await Task.Delay(40); return what(); }
+            void Press(string name) => card.Children.OfType<StackPanel>().SelectMany(p => p.Children.OfType<Button>()).First(b => b.IsVisible && System.Windows.Automation.AutomationProperties.GetName(b) == name)
+                .RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            var orb = Svc.Orb;
+            var command = new OrbCommand(OrbVerb.Message, Arg: "Marina Costa", Text: "Oi, tudo bem? Já tô saindo");
+
+            _ = orb.SpokenMessageAsync(command);
+            Say(await Until(() => win.IsBanner && card is { IsVisible: true, Stage: ReplyStage.Confirm }, 2000), "a mensagem aparece no balão, perguntando");
+            await Task.Delay(1100); await Task.Run(() => Film("carta-pergunta"));
+            Say(sent.Count == 0 && card.Box.Text == command.Text, "com o texto inteiro, sem mandar nada");
+            win.FollowBanner();
+            Say(win.IsBanner, "clicar fora dos botões não a tira da tela");
+            Press("Enviar");
+            Say(await Until(() => card.Stage == ReplyStage.Sending, 1500), "Enviar começa o envio no mesmo cartão");
+            await Task.Delay(400); await Task.Run(() => Film("carta-enviando"));
+            Say(await Until(() => card.Stage == ReplyStage.Sent, 3000) && sent is ["Marina Costa: Oi, tudo bem? Já tô saindo"], $"e termina em enviada ({string.Join(",", sent)})");
+            await Task.Delay(700); await Task.Run(() => Film("carta-enviada"));
+            Say(await Until(() => !win.IsBanner, 9000), "a ilha recolhe sozinha");
+
+            sent.Clear();
+            _ = orb.SpokenMessageAsync(command);
+            await Until(() => card is { IsVisible: true, Stage: ReplyStage.Confirm }, 2000); await Task.Delay(500);
+            Press("Cancelar");
+            await Task.Delay(700); await Task.Run(() => Film("carta-cancelada"));
+            Say(sent.Count == 0 && orb.Pending == null && !card.IsVisible && orb.Reply.Title == "Envio cancelado", $"Cancelar não manda, e os olhos dizem isso ({orb.Reply.Title})");
+            await Until(() => !win.IsBanner, 9000); await Task.Delay(500);
+
+            _ = orb.SpokenMessageAsync(command);
+            await Until(() => card is { IsVisible: true, Stage: ReplyStage.Confirm }, 2000); await Task.Delay(500);
+            Press("Corrigir");
+            await Task.Delay(1500); await Task.Run(() => Film("carta-corrigir"));
+            Say(sent.Count == 0 && orb.Pending is { Edited: true } && win.GetPage("orb") is OrbPage page && page.Written == command.Text, "Corrigir abre a página do Orb com o texto na caixa");
             win.Close();
             code = ok ? 0 : 1;
         }
@@ -1583,13 +1819,13 @@ public partial class App : Application
             await Film("chega", 8);
             await Task.Delay(600);
             Say(win.IsBanner && dock.Stage == ReplyStage.Ask, "a mensagem chega perguntando");
-            Press(win, "Não");
+            Press(win, "Ignorar");
             await Task.Delay(700);
             Say(!win.IsBanner, "Não recolhe a ilha");
 
             win.ShowBanner(Demo.Message);
             await Task.Delay(1300);
-            Press(win, "Sim, responder");
+            Press(win, "Responder");
             await Film("abre", 12);
             Say(dock.Stage == ReplyStage.Write && dock.Box.IsKeyboardFocusWithin, "Sim abre o campo já com o teclado");
             await Film("espia", 14);
@@ -1623,7 +1859,7 @@ public partial class App : Application
             WhatsApp.Search = async (who, exact, text, _, _) => { asked.Add((who, exact, text)); await Task.Delay(300); return exact == null ? answer : new(WhatsAppPick.Sent, new[] { exact }, exact); };
             win.ShowBanner(Message("Me liga?"));
             await Task.Delay(600);
-            Press(win, "Sim, responder");
+            Press(win, "Responder");
             await Task.Delay(300);
             dock.Box.Text = "Ligo já";
             Press(win, "Enviar");
@@ -1636,7 +1872,7 @@ public partial class App : Application
             answer = new WhatsAppFound(WhatsAppPick.Unseen, Array.Empty<string>());
             win.ShowBanner(Message("Oi?"));
             await Task.Delay(600);
-            Press(win, "Sim, responder");
+            Press(win, "Responder");
             await Task.Delay(300);
             dock.Box.Text = "Rascunho";
             Press(win, "Enviar");
@@ -1687,9 +1923,11 @@ public partial class App : Application
                     Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"entrada {i + 1}: {MotionStats.Frames} quadros · p95 {MotionStats.Percentile(.95):0.0} ms · trabalho p95 {MotionStats.WorkPercentile(.95):0.00} ms"));
                 }
                 await Task.Delay(3200);
+                int extra = 0;       // a volta filmada espera menos: o fim da saída pode cair logo depois
+                for (; extra < 1500 && MotionHost.SinksCount > sinks; extra += 50) await Task.Delay(50);
                 bool calm = MotionHost.SinksCount <= sinks;
                 ok &= calm;
-                Console.WriteLine($"{(calm ? "ok  " : "FALHOU")} voltou ao repouso ({sinks} → {MotionHost.SinksCount}: {MotionHost.Active})");
+                Console.WriteLine($"{(calm ? "ok  " : "FALHOU")} voltou ao repouso ({sinks} → {MotionHost.SinksCount}: {MotionHost.Active}, +{extra} ms)");
             }
             win.Close();
             code = ok ? 0 : 1;
@@ -1740,7 +1978,7 @@ public partial class App : Application
             {
                 dc.DrawRectangle(back, null, new Rect(0, 0, wide, high));
                 dc.PushClip(new RectangleGeometry(new Rect(0, 0, wide, high)));
-                dc.DrawImage(Shot.Rasterize(dot, room.Width, room.Height, scale), new Rect(wall - size / 2, top + (body.Height - room.Height) / 2 - (floating ? 0 : 1), room.Width, room.Height));
+                dc.DrawImage(Shot.Rasterize(dot, room.Width, room.Height, scale), new Rect(wall - size / 2, top + (floating ? 0 : 2) - MiniDrop.Pad, room.Width, room.Height));
                 dc.DrawImage(image, new Rect(left - body.X, top - body.Y, win.Width, win.Height));
             }
             var crop = new RenderTargetBitmap((int)Math.Ceiling(wide * scale), (int)Math.Ceiling(high * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
@@ -2072,17 +2310,17 @@ public partial class App : Application
         var light = new LinearGradientBrush(Color.FromRgb(0xE8, 0xEC, 0xF2), Color.FromRgb(0xC4, 0xCC, 0xD8), 60);
         dark.Freeze(); light.Freeze();
         const string hint = "Fale com calma. Eu espero você terminar.";
-        var frames = new List<(BitmapSource, string)>();
+        List<(BitmapSource, string)> frames = new(), letters = new();
         foreach (var style in new[] { IslandStyle.Floating, IslandStyle.Classic })
         {
             Settings.Current.Style = style;
             var win = new IslandWindow { RenderOnly = true, StressTransitions = true, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
             win.Show();
-            void Take(string name, Brush back)
+            void Take(string name, Brush back, double high = 270)
             {
                 win.UpdateLayout();
                 var image = Shot.Rasterize((FrameworkElement)win.Content, win.Width, win.Height, scale);
-                const double wide = 640, high = 270;
+                const double wide = 640;
                 var dv = new DrawingVisual();
                 using (var dc = dv.RenderOpen())
                 {
@@ -2093,14 +2331,30 @@ public partial class App : Application
                 var crop = new RenderTargetBitmap((int)(wide * scale), (int)(high * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
                 crop.Render(dv);
                 crop.Freeze();
-                frames.Add((crop, (style == IslandStyle.Classic ? "clássico, " : "") + name));
+                (high > 270 ? letters : frames).Add((crop, (style == IslandStyle.Classic ? "clássico, " : "") + name));
             }
             foreach (double t in style == IslandStyle.Floating ? new[] { .12, .26, .38, .44, .52, .6, .66, .74, .9, 2 } : new[] { .3, .46, .64, 2 })
             { win.ShotOrb(OrbMood.Waiting, 0, "Pode falar", hint, t); Take(string.Create(CultureInfo.InvariantCulture, $"chamado {t:0.00} s"), dark); }
             foreach (double v in style == IslandStyle.Floating ? new[] { .15, .6, 1 } : new[] { .8 })
             { win.ShotOrb(OrbMood.Hearing, v, "", "", 1.5); Take(string.Create(CultureInfo.InvariantCulture, $"ouvindo, voz {v:0.0}"), v == .6 ? light : dark); }
             win.ShotOrb(OrbMood.Thinking, 0, "Pensando", "", 1.3); Take("pensando", dark);
-            win.ShotOrb(OrbMood.Working, 0, "Enviando para Marina em 4 s", "\"oi, tudo bem? já tô saindo\" Diga \"cancelar\" para desistir.", 1.6); Take("enviando", dark);
+            void Letter(string name, string who, string text, ReplyStage stage = ReplyStage.Confirm, bool ask = false, string more = "", bool again = false)
+            {
+                Svc.Orb.Fixture(stage == ReplyStage.Confirm ? new OrbPending(who, text, [], Ask: ask, Confirm: true, Spoken: true, Again: again, More: more) : null);
+                string title = stage == ReplyStage.Confirm ? $"Posso enviar para {who}?" : "Enviada para " + who;
+                Svc.Orb.Fixture(stage == ReplyStage.Confirm ? null : new OrbLetter(who, text, stage, title), title);
+                win.ShotOrb(stage == ReplyStage.Confirm ? OrbMood.Waiting : stage == ReplyStage.Sending ? OrbMood.Working : OrbMood.Answering, 0, title, text, 1.6);
+                Take(name, dark, 430);
+                Svc.Orb.Fixture((OrbPending?)null); Svc.Orb.Fixture(null, "");
+            }
+            Letter("posso enviar?", "Marina Costa", "Oi, tudo bem? Já tô saindo");
+            Letter("mensagem curta", "Pai", "Oi");
+            Letter("mensagem comprida", "Marina Costa do Trabalho Novo de São Paulo", "Oi, Marina! A reunião de sexta passou para as 15h, na sala do segundo andar. Você consegue levar o contrato assinado e avisar o Paulo? Se não der, me fala até quinta que eu remarco com todo mundo, sem problema nenhum. Beijo!");
+            Letter("lista de compras", "Mãe", "Lista de compras:\n- arroz\n- feijão\n- café\n- leite");
+            Letter("sem ter chamado", "Marina Costa", "Me passa o código", ask: true);
+            Letter("não entendeu a resposta", "Marina Costa", "Chego às 8", again: true, more: "Outra mensagem deste pedido ficou de fora: peça de novo depois.");
+            Letter("enviando", "Marina Costa", "Oi, tudo bem? Já tô saindo", ReplyStage.Sending);
+            Letter("enviada", "Marina Costa", "Oi, tudo bem? Já tô saindo", ReplyStage.Sent);
             foreach (double at in new[] { .3, .8, 1.35 }) { win.ShotOrb(OrbMood.Answering, 0, "Mensagem enviada para Marina", "Enviei \"oi, tudo bem? já tô saindo\" para Marina.", at, act: OrbAct.Cheer); Take($"comemora {at:0.00} s", dark); }
             foreach (double at in new[] { .6, 1, 1.8 }) { win.ShotOrb(OrbMood.Waiting, 0, "Não entendi", "Pode repetir?", at, act: OrbAct.Confused); Take($"confuso {at:0.00} s", dark); }
             win.ShotReply(ReplyStage.Write, "Oi, tudo"); win.ShotOrb(OrbMood.Waiting, 0, "Não entendi", "Pode repetir?", 1.8, over: true); Take("no meio de uma resposta", dark);
@@ -2111,8 +2365,8 @@ public partial class App : Application
             win.ShotOrb(OrbMood.Waiting, 0, "Me chamou?", "Pode falar.", .9, act: OrbAct.Curious); Take("curioso", dark);
             win.ShotOrb(OrbMood.Waiting, 0, "Ouvindo", "Quer mais alguma coisa? Se não, diga \"dispensar\".", 2); Take("mais alguma coisa?", dark);
             win.ShotOrb(OrbMood.Waiting, 0, "Ouvindo", "Quer mais alguma coisa? Se não, diga \"dispensar\".", 2.6, drowsy: .85); Take("com sono", dark);
-            win.ShotOrb(OrbMood.Working, 0, "Enviando para Marina em 4 s", "\"Lista de compras:\n- arroz\n- feijão\n- café\"\nDiga \"cancelar\" para desistir.", 1.6); Take("lista", dark);
-            win.ShotOrb(OrbMood.Waiting, 0, "Diga \"E aí, Orb\"", "3 de 6. De novo.", 2); Take("aprendendo a voz", light);
+            win.ShotOrb(OrbMood.Working, 0, "Enviando para Marina em 4 s", "\"Lista de compras:\n- arroz\n- feijão\n- café\"\nToque no X para desistir.", 1.6); Take("lista", dark);
+            win.ShotOrb(OrbMood.Waiting, 0, $"Diga \"{OrbText.Lesson}\"", "3 de 6. De novo.", 2); Take("aprendendo a voz", light);
             win.ShotOrb(OrbMood.Answering, 0, "Orb", "Santos Dumont foi um inventor brasileiro, pioneiro da aviação. Em 1906, em Paris, voou com o 14-Bis, o primeiro avião a decolar por meios próprios diante do público. Também popularizou o relógio de pulso.", 1.5); Take("resposta longa", light);
             if (style == IslandStyle.Classic) { win.Close(); continue; }
             win.ShotOrb(OrbMood.Thinking, 0, "Pensando", "", 1.9); Take("pensando, depois", light);
@@ -2122,6 +2376,7 @@ public partial class App : Application
         }
         string path = Path.Combine(dir, "orb-quadros.png");
         Shot.ContactSheet(frames, path, 640, 3, Colors.White);
+        Shot.ContactSheet(letters, Path.Combine(dir, "orb-mensagem.png"), 640, 3, Colors.White);
         return path;
     }
 
@@ -2373,10 +2628,12 @@ public partial class App : Application
                 double bannerSeconds = Settings.Current.BannerSeconds;
                 bool dnd = Settings.Current.ManualDnd, focusDnd = Settings.Current.FocusDnd, micDnd = Settings.Current.MicDnd;
                 bool bannerEnabled = Settings.Current.BannerEnabled, sounds = Settings.Current.SoundsEnabled;
+                var plan = (Settings.Current.DndSchedule, Settings.Current.DndUntil, Settings.Current.DndSoundOnly, Settings.Current.DndRepeat);
                 try
                 {
                     Settings.Current.SoundsEnabled = false;   // 80 avisos de estresse sem tocar alarme na máquina
                     Settings.Current.ManualDnd = false;
+                    (Settings.Current.DndSchedule, Settings.Current.DndUntil, Settings.Current.DndSoundOnly, Settings.Current.DndRepeat) = (false, null, false, false);
                     Settings.Current.FocusDnd = false;
                     Settings.Current.MicDnd = false;
                     Settings.Current.BannerEnabled = true;
@@ -2395,6 +2652,7 @@ public partial class App : Application
                 finally
                 {
                     Settings.Current.ManualDnd = dnd;
+                    (Settings.Current.DndSchedule, Settings.Current.DndUntil, Settings.Current.DndSoundOnly, Settings.Current.DndRepeat) = plan;
                     Settings.Current.FocusDnd = focusDnd;
                     Settings.Current.MicDnd = micDnd;
                     Settings.Current.BannerEnabled = bannerEnabled;
@@ -2792,7 +3050,7 @@ public partial class App : Application
     /// <summary>
     /// Isolamento de falhas (dev, offscreen, Fase 11.3): injeta uma exceção real no construtor de uma página
     /// (<see cref="IslandWindow.FaultPage"/> e <see cref="IslandWindow.FaultPhase"/>) e prova, pela própria ilha,
-    /// que a falha não a derruba, que o aviso "Módulo indisponível" entra uma só vez no Inbox com o nome do
+    /// que a falha não a derruba, que o aviso "Seção indisponível" entra uma só vez no Inbox com o nome do
     /// módulo, que o erro vai para o Diagnóstico, que a segunda tentativa não repete aviso nem erro, que as
     /// outras páginas continuam abrindo e que falhas em Shown e Hidden também ficam isoladas. Roda no CI
     /// (<c>--fault</c>). O relatório vai para `fault.txt` na pasta de dados, como o `smoke.txt`.
@@ -2817,6 +3075,7 @@ public partial class App : Application
             Settings.Current.ManualDnd = false;
             Settings.Current.MicDnd = false;
             Settings.Current.FocusDnd = false;
+            Settings.Current.DndSchedule = false;
             Hub.ClearInbox();
             IslandWindow.FaultPage = faulty;   // antes de expandir: a página inicial (home) nasce normal
 
@@ -2846,9 +3105,9 @@ public partial class App : Application
 
             var notice = Hub.Inbox.FirstOrDefault();
             bool noticeOk = Hub.Inbox.Count == 1 && notice != null
-                && notice.Source == "TzOrbity" && notice.Title == "Módulo indisponível"
+                && notice.Source == "TzOrbity" && notice.Title == "Seção indisponível"
                 && notice.Text.Contains(Modules.Title(faulty));
-            Check("aviso único no Inbox com o nome do módulo", noticeOk,
+            Check("aviso único no Inbox com o nome da seção", noticeOk,
                 $"Itens {Hub.Inbox.Count} · {notice?.Title} · {notice?.Text}");
 
             var error = Diagnostics.Recent(1).FirstOrDefault();
@@ -3197,11 +3456,11 @@ public partial class App : Application
     void SetupTray()
     {
         var menu = new System.Windows.Forms.ContextMenuStrip();
-        menu.Items.Add("Expandir / recolher", null, (_, _) => Dispatcher.Invoke(() => IslandWindow.Instance?.OpenPage("home")));
+        menu.Items.Add("Abrir / fechar a ilha", null, (_, _) => Dispatcher.Invoke(() => IslandWindow.Instance?.OpenPage("home")));
         menu.Items.Add("Configurações…", null, (_, _) => Dispatcher.Invoke(() => SettingsWindow.ShowSingle().Activate()));
         menu.Items.Add("Centralizar a ilha no topo", null, (_, _) => Dispatcher.Invoke(() => IslandWindow.Instance?.Recenter()));
         menu.Items.Add("-");
-        menu.Items.Add("Sair", null, (_, _) => Dispatcher.Invoke(Shutdown));
+        menu.Items.Add("Sair", null, (_, _) => Dispatcher.Invoke(() => { if (!IslandWindow.MayLeave()) return; Log.Write("saída pedida na bandeja"); Shutdown(); }));
         _tray = new System.Windows.Forms.NotifyIcon
         {
             Icon = AppIcon.Tray(),
@@ -3242,6 +3501,8 @@ public partial class App : Application
                 bool saved = true, stopped = false;
                 try
                 {
+                    WindowsBanners.Stop();  // o balão do Windows volta quando a ilha fecha
+                    Dnd.Stop();             // antes dos serviços: devolve o som do PC se o silêncio o tinha cortado
                     Svc.StopOnDispatcher();
                     var stopping = Task.WhenAll(Ipc.StopServerAsync(), Task.Run(Svc.StopAsync));
                     try { _backup.GetAwaiter().GetResult(); }

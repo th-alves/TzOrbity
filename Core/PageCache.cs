@@ -11,12 +11,10 @@ namespace TzOrbity;
 /// </summary>
 public static class PageCache
 {
-    public static List<string> DropOnCollapse(IEnumerable<string> cached, string? current,
-        IEnumerable<string> guests, IEnumerable<string> cardPages, IEnumerable<string>? keep = null)
+    public static List<string> DropOnCollapse(IEnumerable<string> cached, string? current, IEnumerable<string>? keep = null)
     {
-        var keepSet = new HashSet<string>(guests);
+        var keepSet = new HashSet<string>();
         if (!string.IsNullOrEmpty(current)) keepSet.Add(current);
-        foreach (var id in cardPages) keepSet.Add(id);
         if (keep != null) foreach (var id in keep) keepSet.Add(id);
         return cached.Where(id => !keepSet.Contains(id)).ToList();
     }

@@ -41,7 +41,7 @@ internal sealed class BannerCard : Grid, IFrameSink
     void Talk(bool on)
     {
         Chat.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-        if (!on) Chat.Halt();
+        if (!on) { Chat.Halt(); Lettered = false; }
         _badge.Visibility = _said.Visibility = _chip.Visibility = on || _facing ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -52,6 +52,30 @@ internal sealed class BannerCard : Grid, IFrameSink
         Repaint();
         Resized?.Invoke();
     }
+
+    /// <summary>A mensagem que o Orb vai mandar, no lugar dos olhos. Sem contagem: quem encerra é a resposta.</summary>
+    public void Letter(OrbLetter letter, bool live)
+    {
+        bool fresh = !Lettered;
+        Lettered = true;
+        Swap(false);
+        Talk(true);
+        _ink = BannerInk.For(ChatCard.Green);
+        Chat.Show(letter, live);
+        AutomationProperties.SetName(this, letter.Stage switch
+        {
+            ReplyStage.Confirm => $"Orb. Posso enviar para {letter.Who}? {letter.Text}. {letter.Note}",
+            ReplyStage.Sending => "Orb. Enviando para " + letter.Who,
+            _ => "Orb. " + letter.Note
+        });
+        if (Width > 0) Chat.Measure(new Size(Width, double.PositiveInfinity));
+        FitChat();
+        if (!fresh || !live) return;
+        MotionEngine.Jump(Chat, OpacityProperty, 0);
+        MotionEngine.To(Chat, OpacityProperty, 1, Tz.Springs.Fade);
+    }
+    /// <summary>Mostrando a mensagem do Orb.</summary>
+    public bool Lettered { get; private set; }
 
     /// <summary>A conversa andou: troca a mensagem sem mexer no que está sendo escrito.</summary>
     public void Say(InboxItem it)
@@ -212,6 +236,7 @@ internal sealed class BannerCard : Grid, IFrameSink
 
     public void Fill(InboxItem it)
     {
+        Lettered = false;
         Swap(false);
         Talk(it.Reply.Length > 0);
         var brand = Brand.Match(it.Source);

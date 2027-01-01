@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
+using System.Windows.Automation.Text;
 
 namespace TzOrbity;
 
@@ -39,7 +40,7 @@ static class WhatsAppSearch
     const int Insist = 5000;        // página pronta há este tempo (ms) e nada da tela: o link se perdeu na abertura
     static readonly TimeSpan OpenLimit = TimeSpan.FromSeconds(20), FindLimit = TimeSpan.FromSeconds(4), ChatLimit = TimeSpan.FromSeconds(25);
     /// <summary>Tempos do último passo, em ms. O runner encurta.</summary>
-    internal static int SendLimit = 14000, Again = 3000, Settle = 600, Uncover = 5000, AwakeReads = 10;
+    internal static int SendLimit = 14000, Again = 3000, Settle = 600, Uncover = 5000;
     /// <summary>No lugar do resultado escolhido: o nome veio do próprio WhatsApp (um aviso dele), letra por letra. Não há som a confundir.</summary>
     internal const string Known = "\u0001";
     static readonly SemaphoreSlim Turn = new(1, 1);
@@ -67,10 +68,10 @@ static class WhatsAppSearch
     });
 
     /// <summary>
-    /// Envia para um número: o link já abre a conversa certa, com o texto. false = não se confirmou, e ela fica à vista para a
-    /// pessoa apertar Enviar.
+    /// Envia para um número: o link já abre a conversa certa, com o texto. Sem confirmação ela fica à vista: ou falta a pessoa
+    /// apertar Enviar (<see cref="WhatsAppPick.Opened"/>), ou não dá para saber (<see cref="WhatsAppPick.Unsure"/>).
     /// </summary>
-    public static Task<bool> ToNumberAsync(string text, Action open, CancellationToken token) => Task.Run(async () =>
+    public static Task<WhatsAppPick> ToNumberAsync(string text, Action open, CancellationToken token) => Task.Run(async () =>
     {
         await Turn.WaitAsync(token);
         var back = new Backstage();
@@ -79,8 +80,9 @@ static class WhatsAppSearch
         {
             bool stale = Stale(Root, text), cold = !WhatsApp.Running();
             open();
-            sent = await DeliverAsync(Root, null, text, stale, cold ? ColdLimit : ChatLimit, back.Uncover, token) == Handed.Sent;
-            return sent;
+            var end = await DeliverAsync(Root, null, text, stale, cold ? ColdLimit : ChatLimit, back.Uncover, token);
+            sent = end == Handed.Sent;
+            return sent ? WhatsAppPick.Sent : end == Handed.Waiting ? WhatsAppPick.Opened : WhatsAppPick.Unsure;
         }
         finally { await back.LeaveAsync(!sent); Turn.Release(); }
     });
@@ -217,9 +219,11 @@ static class WhatsAppSearch
         static int Lines(string s) => s.Split('\n', '\r').Count(l => l.Trim().Length > 0);
         AutomationElement? field = null;
         long began = Environment.TickCount64, end = began + (long)open.TotalMilliseconds, since = 0, last = 0;
-        int pressed = 0, awake = 0;
+        int pressed = 0;
+        long heard = 0;                 // desde quando a página já respondeu ao que veio depois do último toque
+        bool? asked = null;             // para onde o cursor do campo foi mandado: true = começo; null = ainda não se perguntou
         string label = "";
-        bool shown = false, button = false, full = false;
+        bool shown = false, button = false, full = false, certain = false;
         Joined = false;
         for (; Environment.TickCount64 < end; await Task.Delay(100, CancellationToken.None))
         {
@@ -229,7 +233,7 @@ static class WhatsAppSearch
             if (field == null)
             {
                 // Depois do Enviar o campo pode ser refeito: vale o vazio com o mesmo rótulo.
-                if (pressed > 0 && Try(() => page() is { } root && Fields(root).Any(f => f.Current.Name == label && Text(f).Trim().Length == 0))) return Handed.Sent;
+                if (certain && Try(() => page() is { } root && Fields(root).Any(f => f.Current.Name == label && Text(f).Trim().Length == 0))) return Handed.Sent;
                 field = Try(() => page() is { } root ? Fields(root).FirstOrDefault(f => Holds(f, text) && Whose(f.Current.Name, row, stale)) : null);
                 if (field == null) continue;
                 label = Try(() => field.Current.Name) ?? "";
@@ -244,16 +248,28 @@ static class WhatsAppSearch
             // "vazio", "texto", "outro"; null = o campo sumiu.
             string? state = Try(() => Text(field).Trim().Length == 0 ? "vazio" : Holds(field, text) ? "texto" : "outro");
             full = state == "texto";
-            if (state == "vazio" && pressed > 0)
+            if (state == "vazio" && certain)
             {
                 if (pressed > 1 || shown) Log.Write($"whatsapp: enviada no toque {pressed}{(shown ? ", com a janela à vista" : "")}");
                 return Handed.Sent;
             }
             if (state == null || state == "vazio") { field = null; continue; }
-            // Só conta a espera com a página respondendo: travada, ela ainda pode enviar o toque anterior, e outro duplicaria a mensagem.
-            long read = Environment.TickCount64;
-            awake = read - now < 1000 ? awake + 1 : 0;
-            if (!full || pressed >= 3 || pressed > 0 && (read - last < Again || awake < AwakeReads)) continue;
+            if (!full) continue;
+            if (pressed > 0)
+            {
+                // Travada, a página ainda pode enviar o toque anterior, e outro cairia em cima: duas mensagens, ou o microfone, que toma o
+                // lugar do Enviar. Ler o campo não diz nada, porque o Edge responde por ela com o que guardou. Então se manda o cursor
+                // do campo para a outra ponta: a página atende na ordem, e quando ele chega lá o toque já foi atendido.
+                long read = Environment.TickCount64;
+                if (heard == 0)
+                {
+                    if (read - last < Again) continue;
+                    if (asked == null) asked = Try<bool?>(() => MoveCaret(field));
+                    else if (Try(() => CaretAt(field, asked.Value))) heard = read;
+                    continue;
+                }
+                if (read - heard < Settle || pressed >= 3) continue;
+            }
             var (go, known) = Try(() => SendButton(field));
             if (go == null) continue;
             button = true;
@@ -261,27 +277,50 @@ static class WhatsAppSearch
             if (!known && now - since < Settle) continue;
             // Achar o botão pode demorar: o campo ainda tem o texto?
             if (pressed > 0 && !Try(() => Holds(field, text))) continue;
-            if (Press(go)) pressed++;
-            last = Environment.TickCount64; awake = 0;
+            if (Press(go) is { } hit) { pressed++; certain |= hit; }
+            last = Environment.TickCount64; heard = 0; asked = null;
+            // O toque pode ter demorado o prazo inteiro: sem ler o campo depois dele, uma mensagem que foi sairia como não enviada.
+            end = Math.Max(end, last + Again);
         }
         // Onde parou, sem nomes nem texto.
         Log.Write("whatsapp: " + (since == 0 ? Try(() => Missing(page(), text)) ?? "a conversa não foi lida" : !button ? "o Enviar da conversa não apareceu"
             : pressed == 0 ? "o Enviar da conversa não respondeu" : $"o campo da conversa não esvaziou, {pressed} toques"));
         if (Trace is { } trace) Try(() => { trace(page() is { } root ? Fields(root).Select(Text).LastOrDefault() : null, text); return true; });
-        return full ? Handed.Waiting : Handed.Lost;
+        // Um toque que a página ainda não atendeu pode virar envio daqui a pouco: "falta você apertar Enviar" mandaria duas vezes.
+        // Já sem toque nenhum nada foi enviado; e, pelo número, o link levou à conversa certa com o texto.
+        return full && heard > 0 || pressed == 0 && (full || row == null) ? Handed.Waiting : Handed.Lost;
     }
 
     /// <summary>
-    /// Aperta. Um erro do Windows não prova que o toque se perdeu (a página pode ter demorado a responder), então ele conta;
-    /// só não conta quando o botão não estava lá ou estava desligado.
+    /// Aperta. true = apertou; false = o Windows deu um erro, que não prova que o toque se perdeu (o botão pode ter sumido por causa
+    /// dele); null = não houve toque, porque o botão não estava lá ou estava desligado.
     /// </summary>
-    static bool Press(AutomationElement button)
+    static bool? Press(AutomationElement button)
     {
         InvokePattern pattern;
         try { pattern = (InvokePattern)button.GetCurrentPattern(InvokePattern.Pattern); }
-        catch { return false; }
+        catch { return null; }
         try { pattern.Invoke(); return true; }
-        catch (Exception e) { return e is not (ElementNotAvailableException or ElementNotEnabledException); }
+        catch (ElementNotEnabledException) { return null; }
+        catch (Exception e) { Log.Write("whatsapp: o toque no Enviar deu " + e.GetType().Name); return false; }
+    }
+
+    /// <summary>Manda o cursor do campo para a ponta em que ele não está. Não muda o texto nem o foco. Devolve se foi para o começo.</summary>
+    static bool MoveCaret(AutomationElement field)
+    {
+        bool start = !CaretAt(field, true);
+        var all = ((TextPattern)field.GetCurrentPattern(TextPattern.Pattern)).DocumentRange;
+        all.MoveEndpointByRange(start ? TextPatternRangeEndpoint.End : TextPatternRangeEndpoint.Start, all, start ? TextPatternRangeEndpoint.Start : TextPatternRangeEndpoint.End);
+        all.Select();
+        return start;
+    }
+
+    static bool CaretAt(AutomationElement field, bool start)
+    {
+        var text = (TextPattern)field.GetCurrentPattern(TextPattern.Pattern);
+        var edge = start ? TextPatternRangeEndpoint.Start : TextPatternRangeEndpoint.End;
+        return text.GetSelection() is [var at] && at.CompareEndpoints(TextPatternRangeEndpoint.Start, at, TextPatternRangeEndpoint.End) == 0
+            && at.CompareEndpoints(TextPatternRangeEndpoint.Start, text.DocumentRange, edge) == 0;
     }
 
     static string Missing(AutomationElement? page, string text)
@@ -414,7 +453,7 @@ static class WhatsAppSearch
     static T? Try<T>(Func<T?> read)
     {
         try { return read(); }
-        catch (Exception e) when (e is ElementNotAvailableException or InvalidOperationException or COMException or ArgumentException or System.ComponentModel.Win32Exception) { return default; }
+        catch (Exception e) when (e is ElementNotAvailableException or InvalidOperationException or COMException or ArgumentException or TimeoutException or System.ComponentModel.Win32Exception) { return default; }
     }
 
     static PropertyCondition Of(ControlType type) => new PropertyCondition(AutomationElement.ControlTypeProperty, type);

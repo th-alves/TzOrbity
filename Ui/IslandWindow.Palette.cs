@@ -12,7 +12,7 @@ public sealed partial class IslandWindow
     {
         Visibility = Visibility.Collapsed, Width = 430, HorizontalAlignment = HorizontalAlignment.Center,
         VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 26, 0, 0),
-        Background = K.Hex("#F5141417"), BorderBrush = K.StrokeHi, BorderThickness = new Thickness(1),
+        Background = K.Hex("#FF141417"), BorderBrush = K.StrokeHi, BorderThickness = new Thickness(1),
         CornerRadius = new CornerRadius(16), Padding = new Thickness(12)
     };
     TextBox? _palQuery;
@@ -28,12 +28,15 @@ public sealed partial class IslandWindow
         _palQuery = K.Box("Digite um comando… (Ctrl+K)");
         _palQuery.FontSize = K.Snap(13); _palQuery.Height = 34; _palQuery.Margin = new Thickness(0, 0, 0, 8);
         AutomationProperties.SetName(_palQuery, "Buscar comando");
-        _palQuery.TextChanged += (_, _) => FilterPalette();
+        _palQuery.TextChanged += (_, _) => { _palSel = 0; FilterPalette(); };       // busca nova começa do melhor resultado
         _palQuery.PreviewKeyDown += PaletteKeys;
-        var stack = new StackPanel();
+        // A lista rola dentro da ilha: sem isto, só os primeiros cabiam e a seleção sumia ao descer com as setas.
+        var stack = new DockPanel();
+        DockPanel.SetDock(_palQuery, Dock.Top);
         stack.Children.Add(_palQuery);
-        stack.Children.Add(_palRows);
+        stack.Children.Add(K.Scroll(_palRows));
         _palette.Child = stack;
+        _exp.SizeChanged += (_, _) => FitPalette();
     }
 
     public void TogglePalette()
@@ -46,6 +49,7 @@ public sealed partial class IslandWindow
         EnsurePalette();
         if (_st != St.Expanded) Expand();
         BorrowKeyboard();
+        FitPalette();
         FillPalette();
         _palQuery.Text = "";
         _palSel = 0;
@@ -53,6 +57,18 @@ public sealed partial class IslandWindow
         _palette.Visibility = Visibility.Visible;
         _collapseT.Stop();
         Dispatcher.InvokeAsync(() => Keyboard.Focus(_palQuery), DispatcherPriority.Input);
+    }
+
+    void FitPalette() => _palette.MaxHeight = Math.Max(120, _exp.ActualHeight - _palette.Margin.Top - 8);
+
+    /// <summary>Linha escolhida, para o ensaio de tela: título, se está inteira à vista e a distância do título à esquerda da linha.</summary>
+    internal (string Title, bool Seen, double Left) PalettePick()
+    {
+        if (_palSel < 0 || _palSel >= _palRows.Children.Count || _palRows.Children[_palSel] is not Button { Content: Grid row } b) return ("", false, 0);
+        var view = (FrameworkElement)VisualTreeHelper.GetParent(_palRows);
+        double y = b.TranslatePoint(default, view).Y;
+        bool inside = _palette.TranslatePoint(new Point(0, _palette.ActualHeight), _exp).Y <= _exp.ActualHeight;
+        return (_palShown[_palSel].Title, inside && y >= -1 && y + b.ActualHeight <= view.ActualHeight + 1, row.Children[0].TranslatePoint(default, b).X);
     }
 
     void ClosePalette()
@@ -74,12 +90,7 @@ public sealed partial class IslandWindow
         _palCmds.Add(new("Reiniciar Pomodoro", "Foco", () => Svc.Focus.PomoReset()));
         _palCmds.Add(new("Iniciar temporizador de 25 min", "Foco", () => { Svc.Focus.TimerBegin(25); ShowPage("focus"); }));
         _palCmds.Add(new("Parar temporizador", "Foco", () => Svc.Focus.TimerReset()));
-        _palCmds.Add(new(Settings.Current.ManualDnd ? "Desligar Não perturbar" : "Ligar Não perturbar", "Notificações", () =>
-        {
-            Settings.Current.ManualDnd = !Settings.Current.ManualDnd;
-            Settings.Save();
-            Hub.EvaluateDnd();
-        }));
+        _palCmds.Add(new("Não Perturbe", "Notificações", () => OpenSettings("naoperturbe")));
         _palCmds.Add(new(Svc.Audio.Muted ? "Ativar som do sistema" : "Silenciar o sistema", "Som", () => Svc.Audio.Muted = !Svc.Audio.Muted));
         _palCmds.Add(new("Volume em 40%", "Som", () => Svc.Audio.SetLevel(0.4)));
         _palCmds.Add(new("Trocar saída de áudio", "Som", () => ShowPage("mixer")));
@@ -89,26 +100,21 @@ public sealed partial class IslandWindow
             if (it == null) return;
             if (Svc.Clipboard.Copy(it)) Hub.Notify("Área de transferência", "Copiado", it.Preview.Length > 60 ? it.Preview[..60] + "…" : it.Preview);
         }));
-        // Rotinas salvas (Configurações → Atalhos): cada uma é um comando na paleta.
-        foreach (var r in Routine.Saved(Settings.Current.Routines)) _palCmds.Add(new("Rotina: " + r.Name, "Rotina", () => Hub.RunRoutine(r.Name)));
         if (Settings.Current.IsOn("home")) _palCmds.Add(new("Editar widgets do Início", "App", EditHome));
         if (Settings.Current.IsOn("orb")) _palCmds.Add(new("Falar com o Orb", "Voz", () => Svc.Orb.Talk()));
         if (Settings.Current.IsOn("orb")) _palCmds.Add(new("Escrever para o Orb", "Orb", () => OpenOrb()));
         if (Settings.Current.IsOn("orb")) _palCmds.Add(new("Mensagem no WhatsApp", "Orb", () => OpenOrb("Manda mensagem pra ")));
-        _palCmds.Add(new("Editar cartões", "App", () => EnterEdit()));
         _palCmds.Add(new("Verificar atualizações", "App", () => _ = Svc.Updates.CheckAsync(true)));
         _palCmds.Add(new("Abrir Configurações", "App", () => OpenSettings()));
-        _palCmds.Add(new("Recolher a ilha", "App", Collapse));
+        _palCmds.Add(new("Fechar a ilha", "App", Collapse));
     }
 
     void FilterPalette()
     {
         if (_palQuery == null) return;
-        string q = _palQuery.Text.Trim();
+        string q = _palQuery.Text;
         _palShown.Clear();
-        _palShown.AddRange(_palCmds.Where(c => q.Length == 0
-            || c.Title.Contains(q, StringComparison.OrdinalIgnoreCase)
-            || c.Hint.Contains(q, StringComparison.OrdinalIgnoreCase)).Take(8));
+        _palShown.AddRange(_palCmds.Where(c => SettingsSearch.Has(q, c.Title + " " + c.Hint)));
         if (_palShown.Count == 0) _palSel = -1;
         else _palSel = Math.Clamp(_palSel, 0, _palShown.Count - 1);
         RenderPalette();
@@ -142,6 +148,7 @@ public sealed partial class IslandWindow
             Interaction.Press(b);
             b.Click += (_, _) => RunPalette(idx);
             _palRows.Children.Add(b);
+            if (i == _palSel) Dispatcher.InvokeAsync(() => b.BringIntoView(), DispatcherPriority.Loaded);
         }
     }
 

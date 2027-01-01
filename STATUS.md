@@ -102,7 +102,7 @@ no Windows" não vale mais). A cada push o CI compila, roda os testes de núcleo
 - ✅ **Gestos na ilha recolhida:** rolar = volume do sistema (3% por passo, com HUD na própria pílula) · botão do meio = play/pause · arrastar de lado = próxima/anterior (com "empurrão" elástico). Com mídia tocando, para **mover** a ilha segure **Ctrl** e arraste
 - 🟡 **Download ao vivo:** a pílula mostra ícone + tamanho baixado + velocidade e uma linha fina animada. **Sem porcentagem:** o navegador não informa o tamanho final à pasta, então a barra é "em andamento" (indeterminada) e só enche (verde) quando o arquivo realmente termina. Detecta .crdownload (Chrome/Edge/Brave), .part (Firefox), .opdownload (Opera)
 - ✅ **Próximo compromisso:** a pílula avisa "Título · em 9 min" e, nos últimos 5 min, contagem regressiva mm:ss em laranja; "agora" por 1 min. Antecedência configurável (0 = desligado). Eventos de dia inteiro são ignorados. RRULE/TZID foram tratados depois (ver Etapa 30)
-- ✅ **Letra sincronizada** (LRCLIB, gratuito, sem chave): botão no canto da página de Mídia; linha atual centralizada com rolagem em mola; cache em disco; faz fallback para letra sem tempo; só envia título/artista/duração. Pode ser desligada em Privacidade
+- ✅ **Letra sincronizada** (LRCLIB e, com um sim próprio, LRCMux; gratuitos, sem chave): botão no canto da página de Mídia; linha atual centralizada com rolagem em mola; cache em disco; faz fallback para letra sem tempo; só envia título/artista/duração. Pode ser desligada em Privacidade
 - ✅ **Cor dinâmica da capa:** cor dominante "viva" extraída da capa (matiz mais pesado por saturação) → espectro e barra de progresso da página de Mídia, espectro e HUD da pílula, brilho atrás da capa. Transição suave entre faixas
 - ✅ **Histórico da área de transferência** (nova seção, ícone de prancheta): texto, imagens e arquivos; fixar/desafixar, remover, filtro Tudo/Fixados; clique copia, duplo clique cola (Ctrl+V na janela ativa). Só os **fixados** vão para disco; conteúdo marcado como privado por gerenciadores de senha é ignorado
 - ✅ **Não perturbar no Pomodoro:** durante o foco os banners ficam retidos (as notificações seguem para o Inbox). No fim, um único aviso com o resumo. Alarme do Timer, fim do foco e bateria crítica não são retidos
@@ -1246,3 +1246,456 @@ Relato de 26/12/2026: ao abrir o Mystify, a ilha avisou de "COMException: O disp
 - ✅ **Correção (`NotReady`, `AwaitTrack`):** é uma espera. Pergunta de novo em 1, 2, 4, 8 e 16 s, e depois só quando o player avisar. Os outros erros continuam registrados.
 - ✅ **Título do player anterior:** não fica mais na tela enquanto o novo não tem faixa.
 - ✅ **Verificado:** `--media-live`, com um player de mentira no Windows: 1 erro sem a correção, nenhum com ela. Não verificado: o próprio Mystify com a versão nova.
+
+## Etapa 140 — O Orb entende o pedido, e não a frase (sem versão ainda)
+
+Pedido de 29/12/2026: o Orb precisa compreender bem o que a pessoa pede. Primeira de cinco partes; a referência estudada foi o projeto Dump (MIT). Nenhum código dele foi copiado.
+
+- ✅ **Sentido (`Core/OrbSense.cs`):** "abaixa um pouco o som", "a tela tá muito clara", "me avisa daqui a 10 min" e "timer de 1h30" funcionam sem IA. Vale para o que é escrito e para o que a IA transcreve.
+- ✅ **Não adivinha:** se sobra uma palavra sem explicação, nada é feito. Escrito e sem IA, ele pergunta "Você quis dizer…?" e só um "sim" na resposta seguinte faz.
+- ✅ **Vários pedidos:** "aumenta o volume e o brilho", "abre o Spotify e o Chrome".
+- ✅ **Mensagens escritas, sem IA:** "avisa a Maria que cheguei" mostra a mensagem e espera o sim.
+- ✅ **Timer acima de 3 h:** é recusado com o motivo; antes era encurtado sem avisar. "Bebi 2 copos" conta 2.
+- ✅ **Lista do Windows:** ganhou centenas de frases do dia a dia.
+- ✅ **Verificado:** banco de 714 pedidos e 224 frases que não são pedido (`--orb`). Nenhuma das 224 vira ação.
+- ⚠️ **Não verificado:** com voz de verdade. Este PC só tem o reconhecimento em inglês, então nada foi falado ao microfone.
+- ⬜ **Falta:** desfazer, tarefas, notas e lembretes por voz, medição com a voz de quem usa.
+
+## Etapa 141 — Fala livre, leve em qualquer PC (sem versão ainda)
+
+Decisão de 29/12/2026: a ilha precisa rodar bem em PC fraco. O Whisper no próprio PC foi feito, medido (574 MB de download, cerca de 600 MB de memória ao ouvir) e retirado. A transcrição passou para a Microsoft, como no Dump, só com o aceite da pessoa.
+
+- ✅ **Ouvido (`Services/OnlineEar.cs`):** o reconhecimento de voz do Edge, pelo WebView2 que o Windows já traz. Desligado de fábrica; o botão "Ligar…" mostra antes para onde o áudio vai.
+- ✅ **Leve:** cerca de 80 MB em 5 processos enquanto ouve, 0% de processador parado; fecha depois de 1 minuto sem pedidos e não sobra nada.
+- ✅ **Rápido:** o áudio é entregue a 4 vezes a velocidade da fala. Depois do fim da gravação, 2 s de fala levam cerca de 1 s, e 4 s levam cerca de 2 s.
+- ✅ **Só o pedido sai do PC:** a página nunca abre o microfone. O Orb grava o pedido na memória, como já fazia para a IA; esperar o chamado não envia nada, e uma frase da lista ouvida por inteiro nem é enviada.
+- ✅ **Sem o serviço:** vale o que o Windows ouviu da lista, depois a IA que ouve, se houver; senão o Orb explica o que falta.
+- ✅ **Sem o português do Windows:** o botão e o atalho funcionam do mesmo jeito. O "E aí, Orb" precisa da voz ensinada.
+- ✅ **Conversa:** o que ele não entende mostra o que ouviu, pergunta "Você quis dizer…?" e aceita um "sim" falado.
+- ✅ **Voz de verdade:** no Edge, uma pessoa leu 12 pedidos e o Orb entendeu os 12. A primeira frase voltou vazia duas vezes; por isso o app tenta de novo sozinho.
+- ⚠️ **Não verificado:** a mesma leitura dentro do app, em português (aqui só há voz sintética em inglês), e um PC fraco de verdade.
+- ⚠️ **Fala comprida:** num áudio de 30 s com pausas, o serviço perdeu o começo de algumas frases, em qualquer velocidade. Pedidos curtos não têm isso.
+- ⚠️ **Dependência:** do WebView2 153 em diante a Microsoft quebrou esse recurso (WebView2Feedback 5724, aberta). O app usa uma opção que volta ao serviço anterior. Se ela deixar de existir, a fala livre para, e a lista do Windows continua.
+
+## Etapa 142 — A skin é o corpo, e o Mini Orb sem luz em volta (sem versão ainda)
+
+Pedido de 29/12/2026: tirar a luz perto da ilha e trocar as fantasias por seis artes novas, em que o Orb vira o próprio objeto.
+
+- ✅ **Luz:** eram duas. O reflexo que ele pintava dentro da ilha, cortado em linha reta na borda, e o halo em volta dele. As duas saíram, com o código delas. Vale para todas as versões, e não só para as skins.
+- ✅ **Skins (`Ui/OrbCostumes.cs`):** globo de neve, máscara, ovo de chocolate, coração de cristal, balão de São João e abóbora no lugar da esfera, no Mini Orb, no Orb grande e nas Configurações. Continuam só neste PC.
+- ✅ **Olhos vivos:** os pintados foram apagados da arte. Quem pisca, olha e muda de expressão são os do Orb. Sem boca.
+- ✅ **Movimento próprio:** neve que se agita, coração que bate, chama que treme, penas, fitas e talo que balançam.
+- ✅ **Leve:** parado, de 1% a 5% de um núcleo com qualquer skin (`--mini-orb --live --cost`).
+- ⚠️ **Não verificado:** um PC fraco de verdade.
+
+## Etapa 143 — Agentes de IA com órbita, e o Codex de verdade (sem versão ainda)
+
+Pedido de 30/12/2026: a seção igual à arte de referência, e o Codex mostrando o mesmo que o Claude Code.
+
+- ✅ **Seção:** ícones grandes, luz na cor de cada agente, cometa em órbita de quem trabalha, divisórias e a barra com projeto, tarefa e tempo. A barra do topo e a lateral não mudaram.
+- ✅ **Interações:** o ícone flutua com o mouse, o toque troca a barra, dois agentes têm duas órbitas, o fim é uma volta exata e partículas. Sem animações, tudo fica parado.
+- ✅ **Autorização:** com a seção aberta, o pedido é respondido na barra, com as mesmas travas do cartão. Ao fechar a ilha, ele volta para o cartão.
+- ✅ **Codex, janela:** ele roda dentro do aplicativo ChatGPT, e a ilha procurava um programa chamado Codex. Agora procura pelo pacote.
+- ✅ **Codex, andamento:** a ilha só via se ele estava aberto. Agora lê a sessão, como a do Claude Code: projeto, passo, tempo, arquivos e fim.
+- ✅ **Conferido:** o Codex deste PC, numa pasta separada e com respostas de mentira, em tarefa nova e conversa retomada.
+- ✅ **Tarefa real:** a pessoa usou o Codex com a ilha e confirmou.
+- ⚠️ **Não verificado:** um pedido de permissão real do Codex.
+
+## Etapa 144 — Trocar de agente na mini ilha, e o Mixer novo (sem versão ainda)
+
+Pedido de 30/12/2026: com dois agentes trabalhando, só um aparecia na mini ilha. E o Mixer igual à arte de referência.
+
+- ✅ **Mini ilha:** deslizar para os lados, com o mouse ou com dois dedos no touchpad, troca o agente em destaque. A escolha dura até a tarefa dele acabar; um pedido de permissão ou um fim aparece e depois ela volta.
+- ✅ **Mixer:** uma linha por app, com barra fina na cor do ícone, porcentagem à direita e botão de silenciar. O dial tem luz na cor do tema e o seletor da saída embaixo.
+- ✅ **Animações:** a barra engrossa com o mouse, o número corre junto, ondas enquanto há som, cor que some no mudo, linha que se abre e fecha, dial que esvazia e enche ao trocar a saída.
+- ✅ **Leve:** cerca de 9% de um núcleo enquanto há som, na versão de teste (medido duas vezes, depois de a ilha assentar); calado, o Mixer não pede quadros.
+- ✅ **Troca de saída fora da interface:** o Windows pode demorar sem travar a animação.
+- ⚠️ **Não verificado:** o gesto com mouse e touchpad de verdade, e o volume, o mudo e a troca de saída no som real. As conferências usaram som, agentes e mouse de mentira, para não mexer no volume da pessoa.
+- ✅ **Testes:** 3.020 na suíte e 79 dos agentes. Um deles, "sem resposta, mostra a conversa e diz que falta enviar" (WhatsApp), depende de tempo e falha com o PC ocupado, também no código anterior a esta etapa.
+
+## Etapa 145 — Caça a bugs no código, com testes no notebook (sem versão ainda)
+
+Pedido de 30/12/2026: procurar bugs, corrigir e testar de verdade neste PC.
+
+- ✅ **WhatsApp:** com a página lenta, a ilha apertava Enviar outra vez e o clique caía no microfone. Agora só aperta de novo depois de ver que a página atendeu o primeiro e o texto continua lá. Na dúvida, avisa que a mensagem pode não ter ido.
+- ✅ **Mídia:** a posição seguia o relógio em velocidade normal, mesmo com o vídeo em 2x. Agora usa a velocidade que o player informa ao Windows; no navegador real ainda não foi confirmado.
+- ✅ **Convites de calendário:** textos com barras e quebras saíam trocados.
+- ✅ **Fala livre:** desligada no meio de um pedido, ainda tentava de novo. Agora para.
+- ✅ **Fechamento:** depois da fala livre, a página recusava o fechamento feito em outra thread (erro no log). Agora fecha na thread certa, conferido com o WebView2 real num teste, não na ilha em uso.
+- ✅ **Backup de outra pessoa:** ligava a busca de letras no LRCMux sem perguntar. Agora entra na confirmação.
+- ✅ **Tecla segurada:** Espaço ou Enter no fundo ficava ligando e desligando o interruptor, abrindo e fechando as listas e os detalhes do agente; na Tela cheia, pausando e tocando. Agora vale uma vez; as setas do tempo continuam repetindo. Os detalhes do agente receberam a mesma trava, sem teste próprio.
+- ✅ **Letra na Tela cheia:** em vídeo acelerado ou lento, ficava até 0,7 s fora do tempo e saltava. Agora anda na velocidade que o player informa (conferido em 0,5x, 1,5x e 2x, com o player de mentira).
+- ✅ **Voz do Orb:** desligada enquanto carregava, ficava na memória. Agora é devolvida, e religar fica só com o modelo novo (conferido com um modelo de mentira).
+- ✅ **Ferramentas:** os testes não alcançam mais o WhatsApp real, e a conferência do botão silenciar do Mixer olha o caminho inteiro do ícone (às vezes reprovava sem defeito).
+- ✅ **Testes:** 3.043 na Debug e 3.042 na Release; WhatsApp também com o PC ocupado; `--smoke`, `--fault` e `--soak` nas duas.
+- ✅ **No som real:** `--som-real` muda e silencia um app de verdade pelo Mixer. Volume e mudo gerais conferidos com a ilha aberta.
+- ⚠️ **Não verificado:** envio no WhatsApp real (sem mensagem enviada, não há prova de que ele nunca duplica); vídeo real em 2x no navegador; troca de saída (só há uma neste PC); mouse e touchpad na ilha real; a voz da pessoa.
+- ⚠️ **Alcance:** leitura sem garantia de ter achado tudo. Não foram lidos nesta etapa: `OrbCostumes`, `MiniActs`, `OrbActs` e `Tz` (constantes). `OrbGlow`, `OrbActions`, `OrbAi` e `OrbService` podem ter sido lidos só em parte.
+- ⚠️ **Leitura cortada:** linhas com mais de uns 200 caracteres foram vistas só no começo, o que pesa em `OrbSense` e `OrbGrammar`.
+
+## Etapa 146 — Página Mídia sem a moldura preta (sem versão ainda)
+
+Pedido de 31/12/2026: trocar a borda preta em volta do fundo da página Mídia por um desfoque.
+
+- ✅ **Fundo:** a capa vai até a beirada da ilha, nítida no meio e desfocada nas bordas (`Ui/CoverWash.cs`). O véu escuro foi suavizado no topo e no pé, para não voltar a parecer moldura.
+- ✅ **Leve:** o fundo é feito uma vez por faixa ou tamanho, fora da thread da interface (cerca de 17 ms na Debug, com os testes em paralelo).
+- ✅ **Conferido:** Clássico em vidro escuro e Flutuante em preto sólido, capa clara e escura, 660x240 e 900x420, e a página aberta com animação.
+- ✅ **Testes:** 3.064 na suíte Debug (com a etapa seguinte), `--smoke` e `--fixture`.
+- ⚠️ **Não verificado:** com a música real da pessoa, na ilha em uso.
+
+## Etapa 147 — Tarefas do Codex na nuvem aparecem na ilha (sem versão ainda)
+
+Relato de 31/12/2026: o Codex gerando uma imagem aparecia como "Disponível".
+
+- ✅ **Causa:** no modo Trabalho o aplicativo roda a tarefa na nuvem do ChatGPT. Não há sessão em `~/.codex` nem hook, que era tudo o que a ilha lia.
+- ✅ **Correção:** a ilha lê no registro do próprio aplicativo quando a tarefa começa e termina (`Ai/CodexWork.cs`). Aparece como "Trabalhando no ChatGPT", com o tempo, e avisa no fim.
+- ✅ **Conferido:** as linhas reais da tarefa daquela manhã, repetidas numa cópia, deram trabalhando e concluído. Nos registros deste PC, 16 de 17 tarefas tinham começo e fim marcados; na outra o aplicativo foi fechado no meio.
+- ⚠️ **Limites:** não dá para saber o passo (se é imagem ou pesquisa), e uma tarefa interrompida aparece como concluída. O registro não é documentado: uma atualização do aplicativo pode mudá-lo. Uma conversa comum, fora do modo Trabalho, não foi conferida.
+- ⚠️ **Não verificado:** uma tarefa nova ao vivo, na ilha em uso.
+
+## Etapa 148 — Notas com busca, "Nova nota" e menu (sem versão ainda)
+
+Pedido de 31/12/2026: o lado direito da imagem de referência no editor de notas.
+
+- ✅ **Cabeçalho:** lupa, botão "Nova nota" e três pontinhos, que guardam a lista de notas (com a contagem), exportar, atalhos de teclado e excluir.
+- ✅ **Busca:** a lupa (ou Ctrl+F) abre o campo e a lista, que mostra só as notas com todas as palavras, sem ligar para acento. Enter abre a primeira; Esc fecha e deixa a lista como estava.
+- ✅ **Editor:** a primeira linha (até 80 letras) vira o título, "Salvo" fica no canto, e o cursor tem a cor de destaque. Abrir uma nota antiga não a altera no arquivo.
+- ✅ **Conferido:** fotos no Clássico pequeno e no Flutuante 900x420, com e sem a busca.
+- ⚠️ **Não verificado:** digitar, abrir o menu e Desfazer (Ctrl+Z) com mouse e teclado de verdade.
+
+## Etapa 149 — O Orb atende por "Orb" e só no começo de uma fala (sem versão ainda)
+
+Relato de 31/12/2026: continua ativando sem ser chamado. Pedido: trocar "E aí, Orb" por "Orb".
+
+- ✅ **Causa:** o chamado era procurado em qualquer ponto da fala, e nota média bastava no meio de conversa. Em 25 minutos do registro, 6 ativações, 5 delas em fala corrida.
+- ✅ **Correção:** o chamado é "Orb" e só vale depois de um silêncio. Com som saindo do PC, só o chamado claro. Os textos da ilha mudaram junto.
+- ✅ **Achado no caminho:** o nome sai mais forte que o pedido, e o fim fraco da frase era tomado por silêncio. O volume é medido de novo depois do chamado.
+- ✅ **Medido com vozes sintetizadas:** 28 minutos de conversa, o antigo acordou 3 vezes e o novo nenhuma; 49 de 50 chamados de perto.
+- ⚠️ **Custo:** com eco e ruído fortes, 38 de 50 (o antigo, 29 de 30). Chamar no meio de uma frase não funciona mais.
+- ⚠️ **Não verificado:** a voz e a sala da pessoa. Vozes sintetizadas acordavam o antigo bem menos do que a sala dela.
+
+## Etapa 150 — Sistema com as telas, a frequência e a rede (sem versão ainda)
+
+Pedido de 31/12/2026: o layout da imagem de referência na seção Sistema.
+
+- ✅ **Telas:** uma miniatura por tela, com o papel de parede real, o nome (modelo do monitor ou "Tela do notebook"), o brilho e a frequência. O botão do meio sincroniza o brilho. Três ou mais telas rolam para o lado.
+- ✅ **Contraste:** nos monitores que aceitam, clicar no sol troca a barra entre brilho e contraste.
+- ✅ **Frequência:** o menu mostra só o que a tela aceita na resolução atual, com a marca na ativa. A troca pede confirmação e volta sozinha em 15 segundos; fechar o app no meio também desfaz (`Services/ScreenService.cs`).
+- ✅ **Rede:** cabo vira Ethernet, sem fio vira Wi-Fi, os dois juntos viram Rede, com Cabo e Wi-Fi para escolher qual ver. Os detalhes mostram download, upload, IP, velocidade e o gráfico do último minuto.
+- ✅ **Trocas automáticas:** sem Bluetooth aparece a Luz noturna; sem microfone, o Não perturbe.
+- ✅ **Conferido neste PC, só lendo, com a página aberta de verdade:** nome, papel de parede, frequência e brilho da tela do notebook, Wi-Fi, IP, tráfego e Bluetooth. A placa virtual do Hyper-V ficou de fora.
+- ✅ **Testes:** 3.132 na suíte Debug, `--smoke` e `--fixture`; fotos no Clássico pequeno e no Flutuante 900x420.
+- ✅ **Achado no caminho:** o brilho só era lido na primeira abertura, então um monitor ligado depois ficava sem ajuste. Agora é lido a cada abertura. O Bluetooth aparece sem esperar a leitura das baterias.
+- ⚠️ **Limites:** com os dois ligados, quem escolhe por onde a internet passa é o Windows; a ilha não muda isso. A luz noturna usa um registro não documentado e, se o formato for desconhecido, abre a tela do Windows.
+- ⚠️ **Não verificado:** trocar a frequência de verdade (a tela deste PC só oferece uma), dois monitores, cabo de rede, luz noturna, PC sem Bluetooth ou sem microfone, e o mouse na ilha real.
+- ✅ **Testado pela pessoa em 31/12/2026:** instalada às 10:59; Sistema funcionando como previsto, também com um monitor externo. Ela não citou a contagem dos Hz, o cabo nem a luz noturna, que seguem na lista de pendências.
+
+## Etapa 151 — Barras do Foco enchem uma por vez (sem versão ainda)
+
+Pedido de 31/12/2026: trocar a animação de água das barras dos timers por uma mais moderna, com uma barra enchendo por vez.
+
+- ✅ **Uma por vez:** cada barra se completa antes de a próxima começar, ao escolher a duração, ao iniciar, ao reiniciar e com o tempo correndo (`Core/Motion/BarRun.cs`, `Ui/Pages/TimerBars.cs`). Com 60 minutos, cada barra são 5 minutos de verdade.
+- ✅ **Visual:** degradê laranja, contorno e ponta clara na barra do momento, uma luz que sobe devagar e um brilho curto na barra que se completa.
+- ✅ **Leve:** pausada, escondida ou com as animações desligadas não pede quadro nenhum; correndo, só a luz, a 30 por segundo.
+- ℹ️ A aba Água continua com a água: o pedido era sobre as barras dos timers.
+- ⚠️ **Não verificado:** a animação na ilha em uso.
+
+## Etapa 152 — O vão até a barra lateral não fecha a ilha (sem versão ainda)
+
+- ✅ **Causa 1:** o vão entre a ilha e a barra não contava como ilha. Agora conta só para não fechar; o clique ali continua indo para o programa de baixo. Vale também para o vão até o painel dos widgets.
+- ✅ **Causa 2 (o "às vezes"):** com o mouse na barra a ilha confere a cada 1 s se ele ainda está lá. Se ele saísse perto dessa conferência, ela fechava na hora, sem a espera escolhida. Agora a espera vale inteira.
+- ✅ **Conferido (`--gap`), ponteiro simulado, Clássico e Flutuante:** parado 1,5 s no vão, continua aberta; ao sair de vez, fechou entre 365 e 537 ms com a espera em 350 ms.
+- ⚠️ **Não verificado:** com o mouse de verdade.
+
+## Etapa 153 — Configurações com textos mais simples (sem versão ainda)
+
+- ✅ **Textos:** menos termos técnicos, tempos em segundos no lugar de "ms", e passo a passo em calendários (Google e Outlook), rotinas, chave da IA, regras por programa e backup.
+- ✅ **Nomes:** "Módulos" virou "Seções", "Ilha recolhida" virou "Ilha fechada" e "Mídia e som" virou "Mídia", também nos avisos que citam essas páginas.
+- ✅ **Mudaram de página:** Olhos (Movimento → Aparência), Mini Orb (Movimento → Orb), Orb curioso (Notificações → Orb), sons dos avisos (Mídia → Notificações), limpar avisos (Privacidade → Notificações).
+- ✅ **Continua igual:** os valores escolhidos, o que cada serviço recebe pela internet e os avisos do que não tem volta. A busca ainda acha pelos nomes antigos.
+
+Versão com as Etapas 151 a 153 aberta na área de trabalho em 31/12/2026 às 11:47; ajustes mantidos. Falta a pessoa aprovar em uso.
+
+## Etapa 154 — Barras do Foco mais lentas e macias (sem versão ainda)
+
+Retorno de 31/12/2026 sobre a Etapa 151: ficou mais bonito, mas muito rápido e duro.
+
+- ✅ Doze barras levam cerca de 3 s, com arranque e chegada suaves. O topo arredonda ao subir, afunda ao descer e assenta com um balanço.
+- ⚠️ **Não verificado:** na ilha em uso.
+
+## Etapa 155 — Saíram o arraste dos cartões e as Rotinas (sem versão ainda)
+
+- ✅ **Cartões:** saíram o modo de edição, a opção do botão direito e a da paleta. O lápis do Início fica: ele edita os widgets, que é outra coisa.
+- ✅ **Rotinas:** saíram da página Atalhos, da paleta, do Orb e da linha de comando. O texto salvo fica guardado, sem uso.
+
+## Etapa 156 — Volume à vista na mídia em tela cheia (sem versão ainda)
+
+- ✅ Um slider ao lado do botão de som, no lugar da roda do mouse. Arrastar com o som desligado liga o som.
+- ⚠️ **Não verificado:** com mouse de verdade.
+
+## Etapa 157 — Desempenho e modo leve (sem versão ainda)
+
+- ✅ **Página Desempenho:** animações, vidro ao vivo, sombra, ondas de som, capa como fundo, olhos, Mini Orb e Escutar sempre. São os mesmos ajustes das outras páginas; vidro ao vivo e ondas de som são novos.
+- ✅ **Velocímetro no topo da ilha:** um toque desliga tudo da lista, outro devolve só o que ele desligou, mesmo depois de reiniciar. Botão direito abre a página.
+- ℹ️ Uma medição curta neste PC, ilha aberta e sem música: CPU de 1,1% para 0,1% e memória de 273 para 195 MB. É só um indício.
+
+## Etapa 158 — Seções redesenhada (sem versão ainda)
+
+Pedido de 31/12/2026: igual à imagem de referência.
+
+- ✅ Lista numerada com contagem, prévia da ilha com a barra ao vivo, ocultas separadas, restaurar no cabeçalho e desfazer.
+- ✅ Arrastar eleva a linha e abre espaço; o mouse acende o ícone na prévia; desligar desliza para as ocultas; religar volta à última posição; clicar na prévia abre a seção na ilha por 6 s.
+- ✅ Também: arrastar entre os painéis, setas do teclado, menu do botão direito e busca pela lupa. "Restaurar padrão" agora volta a ordem e mostra todas.
+- ✅ **Conferido:** fotos em 1194x720 e 940x560, parada e no meio do arraste.
+- ⚠️ **Não verificado:** com o mouse de verdade.
+
+**Testes das Etapas 154 a 158:** suíte Debug, `--smoke`, `--fixture` e `--gap` passaram. Dois testes do envio do WhatsApp caem agora neste PC, e caem igual no código de antes destas mudanças. `--home-edit` toma o teclado e o mouse deste PC e não completou em nenhuma das versões, parando em pontos diferentes. O fim dele (Enter no lápis e a paleta) ficou sem conferir.
+
+Versão com as Etapas 154 a 158 aberta na área de trabalho em 31/12/2026 às 12:54; ajustes mantidos. Falta a pessoa aprovar em uso.
+
+## Etapa 159 — Barras do Foco como uma onda elástica (sem versão ainda)
+
+Retorno de 31/12/2026 sobre a Etapa 154: ainda não agradou; pediu algo estético, fluido e expressivo, à minha escolha. Ela escreveu "Produtividade"; entendi que eram as barras do Foco e avisei.
+
+- ✅ **Movimento:** cada barra nasce de um ponto no meio, acende, estica além do tamanho e puxa a vizinha. Ao diminuir, a onda volta. Doze barras levam cerca de 3 s.
+- ✅ **Com o tempo correndo:** a barra do momento sobe do pé e uma onda leve a alcança a cada 3,6 s e levanta a ponta dela, também com uma barra só. A que se completa dá um salto.
+- ✅ **Mouse:** as barras se erguem e mostram a duração que o clique daria. Ao clicar, essa prévia sai aos poucos, sem salto.
+- ✅ Conferida quadro a quadro com `--waves`. Parada, não pede quadro.
+- ⚠️ **Não verificado:** na ilha em uso.
+
+## Etapa 160 — Chamada do Discord na ilha (sem versão ainda)
+
+Pedido de 31/12/2026, com dois desenhos de referência: usar a identidade do StreamKit e trocar o método se um dia ele parar.
+
+- ✅ **Conexão:** conversa local com o Discord aberto, com a autorização pedida em nome do StreamKit. Só conecta quando a pessoa pede. A chave fica cifrada pelo Windows; ela vence e não se renova, então aparece "Conectar de novo". Se o Discord fechar, a ilha volta a se ligar sozinha, com espera crescente.
+- ✅ **Seção:** 1 ou 2 pessoas grandes, 3 a 5 médias, 6 a 8 pequenas, 9 ou mais em fila que corre para os lados. Anel com duas linhas, nome aceso, selo de mudo, sala, sinal, tempo, cápsula de controles e botão de sair separado.
+- ✅ **Pílula:** sozinha, a chamada ocupa a ilha: quem fala à esquerda, horário no meio, ondas e microfone à direita. Ninguém falando: Discord e o tempo.
+- ✅ **Mini ilha:** com música ou timer, a chamada vai para o lado. A dos agentes e a dos downloads têm preferência; com os dois lados tomados, a da chamada fica por fora.
+- ✅ Animações param com a ilha escondida, sem ninguém falando (só a aurora continua, a 12 quadros/s), no modo leve, na economia, nos jogos e com as animações desligadas no Windows.
+- ℹ️ **Força da voz:** o Discord só diz quem começou e parou. O tamanho do anel vem do medidor de volume do Windows. O dos outros é um só: duas pessoas falando juntas dividem o mesmo nível. Nada é gravado.
+- ℹ️ **Tempo:** contado desde a entrada que a ilha viu. Se ela conectou com a chamada em andamento, mostra "Em chamada".
+- ℹ️ **Compartilhar tela:** o Discord não deixa outro programa começar; o botão traz o Discord para a frente.
+- ⚠️ **Microfone:** a documentação do Discord diz que o mudo feito por outro programa se desfaz quando ele sai. No teste em uso de 31/12/2026 ele continuou. É um teste só: ver a Etapa 161.
+- ⚠️ **Depende do StreamKit:** se o Discord mudar ou bloquear essa identidade, a conexão para. O método está isolado em `Services/DiscordAuth.cs`.
+- ✅ **Conferido:** 104 testes com Discord simulado (`--discord` nos testes), do canal até o clique na tela; fotos fora da tela (`--shot pasta --discord`); e a ilha montada de verdade com chamada, agente e download de mentira (`--shot pasta --discord --live`, com `--classic` para o outro estilo), 26 de 26 nos dois estilos.
+- ✅ **Suíte Debug:** 3.269 passaram, nenhuma falha. Antes eram 3.165. `--smoke` e `--fixture` passaram. O teste das Seções contava 12 seções à mão; agora segue a lista.
+- ℹ️ **Rodando os testes:** abrir o executável por um caminho curto (`ADMINI~1`) faz cair o de início com o Windows; pelo caminho normal ele passa.
+- ✅ **Em uso (31/12/2026):** testado numa chamada de verdade e aprovado.
+
+## Etapa 161 — Revisão da chamada do Discord (sem versão ainda)
+
+Pedido de 31/12/2026: procurar falhas, simplificar e trocar o aviso de fechar, que parecia suspeito.
+
+- ✅ **Quem fala:** ficar mudo ou perder a conexão no meio da fala deixava a pessoa presa como "falando". A sala nova também herdava o "Sem conexão" da anterior.
+- ✅ **Troca de sala rápida:** os avisos guardados entravam fora de ordem e a tela podia mostrar mudo com o microfone aberto. Um aviso recusado pelo Discord já não derruba a ligação nem deixa os da sala velha ligados.
+- ✅ **Ligação:** um Discord travado prendia o pedido para sempre. Uma recusa com a conta já ligada ficava em "Ligando ao Discord…" sem fim. "Cancelar" era desfeito por qualquer mudança nas Configurações.
+- ✅ **Cliques seguidos:** dois toques rápidos no microfone ou no som repetiam o mesmo pedido; agora o segundo desfaz o primeiro.
+- ✅ **Permissão:** desconectar no instante exato em que outra gravação acontecia podia trazer a chave de volta.
+- ✅ **Desempenho:** sair da chamada com alguém falando deixava a animação rodando por trás. Salas com mais de 96 fotos buscariam as mesmas fotos sem parar.
+- ✅ **Aviso de fechar:** janela do próprio app (`Ui/LeaveCallDialog.cs`), só quando a pessoa está muda pela ilha e em chamada. Esc volta. O texto não promete nada sobre o microfone.
+- ℹ️ **Por que continuou mudo:** a ilha não manda nada ao Discord ao fechar; só encerra a ligação. Pelo que se viu num teste só, o próprio Discord manteve o mudo, ao contrário da documentação dele.
+- ℹ️ **Sem teste automático:** o limite de fotos e a limpeza do medidor quando um aparelho de som some.
+- ✅ **Conferido:** 132 testes do Discord; suíte Debug com 3.297, nenhuma falha; as 26 fotos da seção idênticas às aprovadas, pixel a pixel.
+
+## Etapa 162 — Memória da ilha (sem versão ainda)
+
+Pedido de 31/12/2026: o Diagnóstico chegou a 816 MB. O número é a memória privada do processo, sem os filhos. Medida na ilha aberta e, por partes, numa cópia isolada, montagem Debug.
+
+- ✅ **Voz e ouvido do Orb (uns 300 MB, só na montagem de teste):** os modelos eram copiados para a memória. Agora são arquivos `.ort` lidos direto do disco (`OnnxFile`), com som e texto idênticos. Caem para 80 a 110 MB. Feitos por `tools/banca-voz/mapear`.
+- ✅ **Letra em tela cheia:** depois de fechada, prendia uns 80 MB de desenhos, porque o Windows guarda a última janela por um tempo. Agora solta os desenhos ao fechar (sobram uns 20 MB, depois de uns 8 s).
+- ✅ **Falas prontas do Orb:** o guardado passou a ter teto de um minuto de som, em 16 bits.
+- ✅ **Mesmas ações, antes e depois:** 722 MB para 444 MB (todas as seções, a letra em tela cheia duas vezes, voz, ouvido, 6 falas e 6 pedidos).
+- ℹ️ **Sem vazamento nas voltas repetidas:** abrir e fechar 28 vezes, Configurações, chamada e avisos ficam estáveis. A ilha em uso foi de 809 a 847 MB em 20 minutos e estava em 831 aos 37, sem subir sempre.
+- ℹ️ **O que sobra:** uma janela vazia do WPF já custa uns 145 MB neste PC, por causa da placa de vídeo; a ilha recolhida, uns 280. Desligar o Vidro ao vivo não muda nada; o tema preto tira uns 85. Uns 200 MB só aparecem na ilha em uso e não foram separados.
+- ⚠️ **Sem explicação:** o Windows atribui 2,2 GB de memória de vídeo compartilhada à ilha em uso (na cópia isolada, uns 230 MB). O número ficou parado e não entra nos 816 MB.
+- ✅ **Conferência de falhas:** `--fault` ainda procurava "Módulo indisponível" e reprovaria no GitHub; o texto é "Seção indisponível".
+- ✅ **Conferido:** suíte Debug com 3.302, nenhuma falha. Release: tudo passou, menos uma falha de tempo com o PC carregado ("tique concorrente"), que passou nas três repetições. Ajustes da 4.16.0 sobem e voltam sem perda.
+
+## Etapa 163 — Preparo da 4.17.0 (nada publicado)
+
+As Etapas 140 a 162 vão na 4.17.0. Número no `TzOrbity.csproj` e novidades em `Core/Changelog.cs`, com a data de 31/12/2026: acertar no dia de publicar.
+
+- ✅ **Diagnóstico:** duas linhas de memória, "em uso" (a mesma conta do Gerenciador de Tarefas) e "reservada". A primeira some se o Windows não informar.
+- ✅ **Novidades conferidas com o código público:** as etapas antigas não citavam o Mini Orb, a letra em tela cheia, o Não Perturbe, "Só a ilha avisa" e a aprovação de pedidos dos agentes.
+- ✅ **Conferido:** suíte completa nas duas montagens (3.302 na Debug, 3.301 na Release) e `--island-ui` (271 em cada), sem falha. Na montagem pública, `--fault`, `--smoke` e `--fixture`.
+- ⏳ **Falta:** a pessoa usar a montagem pública, e as linhas de `tools/pendente-de-teste.txt`, que não foram mexidas.
+
+## Etapa 164 — Ilha organizada com muita coisa aberta (nada publicado)
+
+Pedido de 31/12/2026, com desenho: com chamada, música, agente e Mini Orb juntos, a ilha ficava bagunçada. Vale só o layout de cima do desenho.
+
+- ✅ **Três peças (`Ui/IslandWindow.Sides.cs`):** chamada à esquerda, pílula no meio, agente à direita. Vãos iguais, topos alinhados, sem feixes nem contorno colorido.
+- ✅ **Chamada:** símbolo, tempo em branco e microfone. Com alguém falando, entram a foto e o nome na mesma largura: nada ao lado se mexe.
+- ✅ **Agente:** ícone numa órbita inclinada, nome curto e três pontos. A tarefa foi para a dica do mouse e a seção. Pedido, erro e fim continuam escritos.
+- ✅ **Mini Orb:** encaixado no meio da borda de baixo, numa bolsa que nasce e some com movimento. Não passeia mais em volta da ilha.
+- ✅ **Pílula:** horário maior e contorno quase invisível quando recolhida.
+- ℹ️ **Decisões fora do desenho:** o download divide o lugar com o agente e só cede a quem pede algo, erra ou termina. O timer continua dentro da pílula. Sem espaço, as peças encolhem até o ícone antes de trocar de lado. No Clássico, as laterais ficam 2 pontos abaixo da borda da tela.
+- ✅ **Conferido:** suíte Debug com 3.304 e Release com 3.303, nenhuma falha; 30 conferências com a ilha viva em cada estilo, também na montagem pública. Memória e processador com a ilha parada: sem aumento claro sobre a montagem anterior, numa medida curta.
+- ✅ **Chamada com mais de uma hora:** no Clássico o tempo encostava no horário; agora a pílula reserva o vão. Conferido também nas alturas 24 e 56.
+- ⏳ **Falta:** a pessoa usar. Sem prova em dois monitores nem com o mouse de verdade.
+
+## Etapa 165 — Menos processador, com o mesmo visual (nada publicado)
+
+Pedido de 31/12/2026: novos testes de desempenho e menos gasto sem perder qualidade, no notebook da pessoa. Números em `docs/PERF.md`.
+
+- ✅ **Medidor por situação (`App.Costs.cs`, `--costs`).**
+- ✅ **Chamada em silêncio:** de 18% para 3% de um núcleo. A pílula mudava de largura a cada segundo do contador.
+- ✅ **Seção do Orb:** de 46% para 18%. **Tudo junto:** de 26% para 17%. **Agente:** de 7% para 4%.
+- ℹ️ **Sem mudança clara:** Mini Orb sozinho, música, ilha parada, tempo de abertura e memória reservada (é do driver de vídeo).
+- ✅ **Conferido:** suíte Debug com 3.312 e Release com 3.311, nenhuma falha; ilha viva nos dois estilos; Mixer com o som real deste PC.
+- ℹ️ **Imagem:** na chamada, a pílula e a cápsula ficam alguns pontos mais largas e não mudam mais de largura a cada segundo. Nas outras fotos só há diferenças que o olho não vê.
+- ℹ️ **Quadros:** a dança do Mini Orb com música e as cores da esfera do Orb passam de uns 140 para 60 por segundo, regulares. O timer novo é o `FineClock`.
+- ✅ **Sessão de 62 min alternando todas as situações:** memória e objetos estáveis. Busca de letra conferida na internet com cinco músicas famosas.
+- ✅ **Pausa sem ninguém no PC (`Ui/IslandWindow.Away.cs`):** após 3 min sem mouse nem teclado (10 com música), chamada e agente param de se mexer; a informação segue na hora e um pedido novo respira por 1 min. Agente: 3,6% → 0,1% de um núcleo; chamada com fala: 6,6% → 0,3%; tudo junto: 14,6% → 4,0%. Para desfazer: `Tz.Blink.RestMinis = false`.
+- ✅ **Mini Orb travado:** dormindo, se a ilha abrisse antes de ele notar a volta, parava no meio do caminho e não voltava.
+- ⏳ **Falta:** a pessoa usar.
+
+## Etapa 166 — Caça a erros na ilha inteira (nada publicado)
+
+Pedido de 31/12/2026: continuar procurando erros e inconsistências em toda a ilha, e testar o desempenho de verdade no notebook.
+
+- ✅ **Backup do dia:** só era feito ao abrir a ilha, então quem apenas suspende o PC ficava sem cópia nova; agora sai também quando o dia vira. E um item fixado estragado, ou a imagem dele sumida, fazia a cópia inteira falhar todo dia, sem aviso; agora notas, tarefas e agenda são copiadas mesmo assim.
+- ✅ **Gravação:** se outro programa segura o arquivo na hora de salvar, a ilha tenta de novo (até 5 vezes, a cada 5 s).
+- ✅ **Bandeja:** abrir o PC sem o pendrive não esquece mais os arquivos que estavam nele; a pasta vigiada que some e volta continua vigiada.
+- ✅ **Fixados:** uma imagem fixada que sumiu não tranca mais a lista.
+- ✅ **Calendário aberto na virada:** ficava preso no dia de ontem. Provado na meia-noite real de 31/12/2026 para 01/01/2027: a versão antiga ficou em dezembro, a nova foi para janeiro.
+- ✅ **Água na virada:** a mesma noite mostrou os copos de ontem parados na tela aberta, no Início e no Foco, até fechar e abrir a ilha. Agora o aviso sai no minuto seguinte, mesmo que outra parte tenha lido antes. Provado por teste, que falha no código antigo.
+- ⏳ **Sem prova na virada real:** o backup automático com a ilha aberta de um dia para o outro (a sessão de teste não grava backup) e a água consertada.
+- Sessão de foco que atravessa a meia-noite: ver a Etapa 167.
+- ✅ **Mídia:** o título do vídeo novo esperava a capa (até 30 s com a internet ruim).
+- ✅ **Textos:** a mesma coisa com dois nomes ("cartões" e "widgets", "portátil" e "sem senha", "Importar sem fixados"); Tarefas dizia "Ainda não há tarefas" com todas concluídas.
+- ✅ **Testes:** o do supervisor reiniciava serviços de verdade e ligava os testes ao player aberto no PC; com tudo num processo só, dois falhavam.
+- ✅ **Conferido:** suíte completa num processo só, Debug com 3.327 e Release com 3.326, nenhuma falha. Montagem nova contra a anterior, em três cenas (parada, agente e tudo junto): mesmo gasto.
+- ✅ **Conferido na tela real:** primeira abertura, letra em tela cheia 15 vezes, o vão até a barra, download pequeno e 1.000 inversões de abrir e fechar, sem acúmulo.
+- ℹ️ **Desempenho:** cenas novas medidas em `docs/PERF.md`. O fundo da letra a 30 quadros não rendeu e foi desfeito.
+- ℹ️ **Corrigido depois:** o que estava aqui sobre o clima mostrar os dias de ontem era engano: nenhuma tela mostra a previsão dos dias. A webcam ficou na Etapa 167.
+- ⏳ **Sem prova:** clique de verdade no Mini Orb (abre o microfone), dois monitores, falta de internet real, suspender de verdade.
+
+## Etapa 167 — A ilha usada com mouse e teclado de verdade (nada publicado)
+
+Pedido de 01/01/2027: continuar testando no notebook, com o mouse e o teclado, e procurar mais erros.
+
+- ✅ **Mini Orb:** às vezes o WPF aceitava a assinatura de quadros e só entregava o primeiro uns 300 ms depois. O Orb congelava quando o mouse chegava, e o clique ia para o programa de trás (2 de 9). Agora, 50 ms sem quadro e um timer dá o passo (`MotionHost.LostMs`). Medido: 0 congelamento em 70 chegadas (antes, 1 a 3 em 40 a 70). Clique no mesmo instante em que o mouse chega: 20 de 22; com 50 ms de pausa, 26 de 26. Os 2 que sobram vão ao programa de trás, porque a janela só deixa de ser atravessada no quadro seguinte.
+- ✅ **Menu:** os itens passam da borda da ilha, e quem escolhia um ("Mostrar lista de notas") via a ilha fechar em 0,25 s. Agora ela espera 2 s depois de uma escolha.
+- ✅ **Emoji digitado em metades** quebrava a busca das notas (`TextForm.NormalizeAny`), e buscar só um emoji mostrava todas as notas.
+- ✅ **Catálogo do Início:** clique duplo punha e tirava o widget.
+- ✅ **Arquivos:** nome comprido perdia a extensão ("teste 2 co……").
+- ✅ **Espelho:** a câmera que cai sai da tela, com o motivo. Provado só com câmera de mentira.
+- ✅ **Foco na meia-noite:** cada dia fica com os seus minutos, e a sessão conta uma vez, no dia em que durou mais. O formato do arquivo não mudou.
+- ✅ **Mídia (erro criado na Etapa 166):** se o navegador repetia o aviso da mesma faixa enquanto a capa boa vinha, ficavam a miniatura e nenhuma plataforma até trocar de vídeo. Provado no código antigo e no novo com `--media-live`.
+- ✅ **Bandeja (erro criado na Etapa 166):** o arquivo de um pendrive que voltou, posto de novo na bandeja, ficava guardado duas vezes.
+- ℹ️ **Erro 0x800455A0:** é o Windows recusando o reconhecimento de voz a quem roda como administrador; o app já explica isso.
+- ℹ️ **Ferramenta nova:** `--shot pasta --maos [--classic] [--esquerda] [--midia]` abre uma ilha com dados só na memória para o mouse de verdade, com microfone barrado (`OrbService.Shut`) e Espelho desligado. Usar `--esquerda` com outra ilha aberta.
+- ✅ **Desfazer em Tarefas:** igual ao das Notas (8 s; cada clique traz a última apagada). Cliques na lixeira dentro do tempo de clique duplo do Windows contam como um só. Escolha do assistente do projeto, não de Thigas. Tudo em `Ui/Pages/TasksUndo.cs`; para tirar, apagar o arquivo e as linhas marcadas com `TasksUndo` em `Productivity.cs` e `InfoServices.cs`, voltar a lixeira para `Svc.Tasks.Remove(t)`, e tirar `TaskUndoTests` e a linha das novidades. Conferido só por testes e fotos fora da tela.
+- ✅ **Conferido:** suíte num processo só, Debug 3.350 e Release 3.349, nenhuma falha. Gasto contra a montagem "-3": parada, agente e tudo junto, sem aumento. As diferenças desde antes da 4.17.0 foram relidas arquivo por arquivo. Montagem em `TzOrbity-4.17.0-publica-para-testar-4`.
+- ⏳ **Não usado na mão:** páginas Jogos e energia, Privacidade e Diagnóstico; criar evento no Calendário; Mixer, Ambientação e Notificações por dentro; prateleira de copiados; pausar e avançar em 2x. Os consertos do menu, do catálogo, do nome de arquivo e do quadro perdido foram conferidos só na mão, sem teste automático.
+- ⏳ **Sem prova:** webcam puxada de verdade, dois monitores, falta de internet real, suspender de verdade, Foco numa meia-noite real.
+
+## Etapa 168 — Saída de som no Mixer e cores da capa na tela cheia (nada publicado)
+
+Pedido de Thigas em 01/01/2027: seta e lista no nome da saída, no Mixer; cor da capa no fundo da tela cheia, "pra não ficar apenas vermelho e verde".
+
+- ✅ **Mixer:** a lista já existia, mas a seta sumia com uma saída só, e este notebook só tem uma ativa (Senary Audio). Agora a seta aparece sempre que há saída; com uma só, a lista diz como ter outra. Tab e setas andam na lista (antes trocavam de página), Esc fecha só ela, a ilha não se recolhe com ela aberta, e um clique fora ou 8 s sem o ponteiro a fecham (`MixerPage.Forgotten`). Aparelho ligado ou desligado entra na hora (`AudioService.OutputsChanged`). Se a troca falha, "A troca falhou" aparece no lugar do nome por 4 s.
+- ✅ **Fundo da tela cheia (`LyricTones`):** com menos de três cores na capa, o código inventava as vizinhas na roda de cores (+34° e -30°): capa dourada dava verde e vermelho. Em capa preta, o ruído do JPEG virava cor viva. Agora só entram cores que existem na capa; faltando, a mesma mais escura. Preto e branco, quase branca ou sem capa: cinza. Uma conta por capa, fora do fio da tela, e passagem de 0,9 s entre capas.
+- ✅ **Contraste medido nos pixels do verso cantado:** mediana 5,4 a 5,9, contorno acima de 11, trecho mais fraco do vidro 4,0 a 4,4. O vidro das letras não foi mexido.
+- ✅ **Gasto (`--shot pasta --defaults --lyric-cost`, janela fora do monitor, três pares ao mesmo tempo):** 38,2% antes e 38,1% depois. Não compara com os 33,6% medidos na tela.
+- ℹ️ **Ferramenta:** `--lyric-stage` agora grava também `letra-capas.png` e o contraste. Capturas em `tmp/capturas-2027-01-01`.
+- ⏳ **Não usado na mão:** troca de saída de verdade, ligar e desligar um fone, tela cheia com as músicas e vídeos dela.
+
+## Etapa 169 — Caça a brechas e erros (nada publicado)
+
+Pedido de Thigas em 01/01/2027: "procure mais erros pela ilha, não só de desempenho, mas de segurança também". Os ataques foram simulados só contra a ilha de teste, neste PC. Testes em `Tests/SecurityHuntTests.cs` (`--caca`).
+
+- ✅ **Imagens (também na 4.16.0):** um PNG de menos de 1 KB ocupava 1,7 GB na bandeja; um backup com uma imagem de 1,5 MB, 1,5 GB. Agora `Core/SafeImage.cs` decide antes de abrir. Na ilha de teste, com os mesmos arquivos, o pico foi de 339 MB.
+- ✅ **Canal do Discord:** a chave podia ir para um programa de outra conta do Windows com o nome Discord. Agora o dono do canal é conferido.
+- ✅ **Aprovar pela ilha:** nome de ferramenta cortado, campo extra do OpenCode escondido, campo repetido e pedido sem pasta.
+- ✅ **Avisos de agentes (também na 4.16.0):** sem limite de balões, e a mensagem entrava crua.
+- ✅ **Backup de outra pessoa (também na 4.16.0):** podia mudar a versão oferecida no "Voltar".
+- ✅ **Voltar de versão (também na 4.16.0):** o download não tinha limite de tamanho.
+- ✅ **Arquivos baixados (também na 4.16.0):** mais tipos que rodam sozinhos (`.pyz`, `.jnlp`, `.rdp`...) passam pelo Explorador, e a lista do Windows também é consultada.
+- ✅ **Regras por programa (também na 4.16.0):** colar "C:\Jogos\cs2.exe" criava uma regra que nunca valia.
+- ✅ **Diagnóstico (também na 4.16.0):** o tempo da sessão contava desde a abertura da página, não do programa.
+- ✅ **Registro (também na 4.16.0):** o repouso profundo escrevia uma linha a cada 5 min, a noite toda (485 de 2.232 linhas).
+- ✅ **Usado na mão:** Mixer, Notificações, Ambientação, Sistema, calendário (criar, hora errada, apagar, virar o ano), Jogos e energia, Privacidade, Diagnóstico e Arquivos. `--maos --hostil` enche a ilha com avisos, arquivos e um pedido feitos para enganar.
+- ⏳ **Sem prova:** conectar ao Discord de verdade com a conferência nova do canal, voltar de versão de verdade (e o limite do download), Discord aberto como administrador, outra conta do Windows neste PC.
+- ✅ **Conferido:** suíte completa, Debug com 3.401 e Release com 3.400 (num processo só), nenhuma falha; abertura, falha simulada e verificação de publicação na montagem "-6".
+- ℹ️ **Desempenho:** nenhuma economia nova. "-5" contra "-6", duas vezes cada: parada 0,11% e 0,10% de um núcleo, agente 3,8% e 3,7%, tudo junto 24,9% e 20,8% (com menos quadros por segundo, então não conta como ganho).
+
+## Etapa 170 — Última varredura da 4.17.0 (nada publicado)
+
+Pedido de Thigas em 01/01/2027: "continue indo atrás de erros de segurança, desempenho e afins, simplifique o que der no código". Montagem congelada: `TzOrbity-4.17.0-publica-para-testar-10`, feita de um clone limpo.
+
+- ✅ **Arquivo de dados estragado e sem cópia boa (também na 4.16.0):** a ilha dizia "abra novamente" e fechava, em toda abertura. Agora pergunta se abre sem ele; o arquivo fica guardado com `.locked` no nome. Com a cópia só em uso por outro programa, nada é posto de lado.
+- ✅ **Campo nulo num arquivo de dados:** derrubava a abertura no meio e deixava o processo vivo, sem ilha e sem como fechar. `AtomicFile.Fill` devolve o padrão do campo e tira itens nulos das listas. Um erro antes de a ilha existir agora encerra o processo, com a causa anotada.
+- ✅ **"Só a ilha avisa":** o que cada aplicativo tinha era gravado até 400 ms depois de calar. Uma queda nesse meio deixava os aplicativos calados. Agora vai para o disco antes, no arquivo e na cópia; sem conseguir gravar, nenhum é calado.
+- ✅ **"Voltar" de versão (também na 4.16.0):** confirmado enquanto a ilha procurava atualização (uns 25 s depois de abrir), o pedido sumia sem dizer nada. Agora espera a busca acabar, avisa na tela e volta.
+- ✅ **Miniatura de captura** confere o tamanho da imagem antes de abrir, e `--approve` também recebe as proteções da abertura.
+- ✅ **Código morto:** saíram umas 400 linhas sem uso; com os consertos, o programa ficou umas 250 linhas menor.
+- ✅ **Windows isolado (Sandbox), com os pacotes do `vpk`:** 4.16.0 pública → 4.17.0 por delta, voltar para a 4.16.0 pelo botão (baixando do GitHub) e atualizar de novo, com a nota intacta e os avisos dos outros programas devolvidos (montagem "-10", com o "Voltar" confirmado no meio da busca). Na "-9": primeira abertura, oito tipos de ajustes estragados, nota pela metade, nulos em tudo, doze aberturas juntas, três quedas seguidas, oito vezes abrir e fechar, e "Só na ilha" com queda e ajustes estragados.
+- ✅ **Na mão, na "-9":** Ambientação com dois sons, volume em 2%, desligamento marcado e Parar tudo.
+- ✅ **Conferido:** Debug 3.413 testes e Release 3.412, nenhuma falha; abertura, falha simulada, fotos do CI, sessão repetida, matriz de telas e verificação de publicação na "-10".
+- ⚠️ **O estresse do CI (`--soak 2 --stress`) reprova às vezes, com "GDI +11" ou "+12" (o limite é 8):** também sozinho, e na "-10". Não é vazamento: repetido três vezes no mesmo processo, o total parou em 74, 76 e 76. A linha de base é que varia (62 a 70). Acertar a linha de base na 4.17.1; até lá o CI pode ficar vermelho nesse passo.
+- ℹ️ **Gasto, "-6" contra "-9":** parada 0,08% e 0,08% de um núcleo, agente 3,6% e 3,6%, tudo junto 17,0 a 18,5% e 17,6%.
+- ⏳ **Para a 4.17.1:** `RingProgress`, `RingGauge`, `LevelPill` e `NotchGeo` só são usados por testes; alguns parâmetros sem uso; a caixa do arquivo estragado fala primeiro em outra conta do Windows e mostra "settings.json".
+
+## Etapa 171 — "Orb" na versão pública, a barra preta e a conferência da chave (nada publicado)
+
+Pedido de Thigas em 01/01/2027: "eu tinha pedido pra mudar de E Ai, Orb para Orb apenas, porque voltou" e "ao expandir a ilha, aparece uma barra preta por cima do mini orb".
+
+- ✅ **Por que "voltou":** o nome curto só existia na versão de teste, com o ouvido próprio. A pública nunca o teve.
+- ✅ **"Orb" na pública**, com o reconhecedor do Windows; "E aí, Orb" continua valendo. Ele acorda sozinho na mesma medida, mas pergunta "Foi…?" à toa quase o dobro de vezes. Números em `docs/DESENVOLVIMENTO.md`. A lição de voz segue com a frase comprida.
+- ✅ **Barra preta ao abrir:** a ilha e o Mini Orb são duas janelas, e qualquer coisa que subisse a ilha a punha na frente dele. Agora a ilha é dona do palco, e o Windows sobe os dois juntos. Reproduzido subindo a ilha de propósito; o que a sobe no uso real não foi visto.
+- ✅ **Bolsa virada:** com a ilha abrindo no alto de um pulo, a bolsa do Mini Orb virava de cabeça para baixo.
+- ✅ **`tools/selo conferir`:** diz se a chave reserva é a que os apps aceitam, sem gravar nada.
+- ✅ **Aprovado em uso por Thigas em 01/01/2027:** o chamado "Orb" e a abertura da ilha sem a barra preta, na "-11".
+- ⏳ **Ouvido próprio na pública (4.17.1):** refazer a conversão a partir da versão Apache do modelo (264 MB, falta Thigas liberar o download), `.ort` portáteis, memória, Windows limpo e privacidade.
+
+## Etapa 172 — Chave nova das atualizações e lista de testes liberada (nada publicado)
+
+Decisões de Thigas em 01/01/2027, em cartões: "Criar uma chave nova" e "Liberar os 29 itens".
+
+- ✅ **Chave nova:** criada por Thigas neste PC, com a reserva em duas cópias; aqui entrou só a parte pública (`Core/UpdateKeys.cs`). A antiga vale só para voltar a versões até a 4.16.0, e uma versão nova assinada com ela é recusada.
+- ✅ **Sem chave, o app recusa tudo.** Antes, a lista vazia desligava a conferência, e o `release.ps1` só avisava. Agora `tools/verificar-publicacao.ps1` para a montagem.
+- ⚠️ **Custo aceito:** quem tem da 4.13.0 à 4.16.0 baixa o instalador da 4.17.0 uma vez. O mesmo para quem voltar a uma delas; a ilha avisa antes. Não retirar o Release da 4.17.0 (`docs/VELOPACK.md`, seção 7).
+- ✅ **Publicar sem digitar chave:** `release.ps1` pede a chave do GitHub numa janela que aceita colar, a confere na hora e a usa só naquela execução.
+- ✅ **Windows isolado, montagem "-12":** instalador por cima da 4.16.0, volta à 4.16.0 pelo botão (com o aviso novo) e instalador de novo, com a nota intacta.
+- ✅ **Windows isolado, chaves de mentira e um GitHub de mentira:** a ilha se atualizou sozinha da 4.17.0 para uma 4.17.1 com a chave nova. Uma 4.17.2 com a chave antiga foi recusada, e saiu da pasta quando posta lá à mão.
+- ✅ **Conferido:** Release 3.428 testes, Debug em quatro partes, abertura, falha simulada, fotos do CI, matriz de telas e sessão repetida, sem falha. Uma parte do Debug acusou três erros no envio do WhatsApp com quatro rodando juntas e passou inteira nas repetições. O estresse reprovou com "GDI +12", o caso já anotado na Etapa 170.
+- ✅ **`release.ps1 -NoUpload` inteiro, com chaves de mentira:** montou e assinou com a chave guardada no Windows, sem pedir arquivo nem senha. O trecho do envio só roda publicando e não foi testado.
+- ✅ **Edição portátil:** extrair a 4.17.0 na pasta da 4.16.0 funcionou no Windows isolado, com a nota intacta.
+- ⏳ **Publicar junto com a versão:** o ramo `gh-pages` (política de privacidade e aviso da 4.13.0 à 4.16.0), preparado em `Desktop\TzOrbity-site-para-publicar`.
+- 💡 **Proposta para depois:** uma terceira chave pública, de emergência, guardada em outro lugar. Com ela, perder as outras duas não obrigaria ninguém a reinstalar.
+
+### Para a 4.17.1: liberados sem prova completa em uso real
+
+Conectar ao Discord e usar numa chamada, e Agentes, mini ilha, Sistema e Notas no uso geral, Thigas já aprovou. O que não foi confirmado item a item:
+
+- ⏳ Orb: segunda escuta (Fala livre ou "Deixar a IA ouvir") com a voz real, em pedido difícil e em mensagem ditada
+- ⏳ Orb: despedida falada ("valeu, era isso", "tchau, Orb")
+- ⏳ Orb: o que ele já entendeu aparece na ilha nas pausas da fala
+- ⏳ Orb: atalho depois de 15 min parado (o ouvido recarrega em uns 2 s)
+- ⏳ Letras: a busca nova com as músicas da pessoa (acha a letra certa, no tempo certo, na página Mídia e na Tela cheia)
+- ⏳ Agentes: um pedido de permissão do Codex pode ser respondido na barra
+- ⏳ Agentes: "Abrir agente" traz a janela do Codex para a frente
+- ⏳ Mini ilha: deslizar com o mouse e com dois dedos no touchpad troca o agente em destaque
+- ⏳ Mixer: mudar o volume, silenciar e trocar a saída de som de verdade
+- ⏳ WhatsApp: envio real pela ilha depois da trava do segundo toque (a mensagem chega, e uma vez só)
+- ⏳ Mídia: vídeo em 2x no navegador (a barra de tempo e a letra acompanham)
+- ⏳ Agentes: uma tarefa do Codex na nuvem (gerar uma imagem) aparece na página, na mini ilha e avisa quando termina
+- ⏳ Orb: chamar só com "Orb" depois de um silêncio, de perto e de longe, e passar uma tarde sem ele acordar sozinho (o registro mostra as notas)
+- ⏳ Notas: digitar o título e Enter, buscar pela lupa, abrir os três pontinhos e desfazer com Ctrl+Z
+- ⏳ Sistema: trocar os Hz de um monitor de verdade, deixar a contagem chegar a zero e depois repetir clicando em Manter
+- ⏳ Sistema: cabo de rede ligado, sozinho e junto com o Wi-Fi
+- ⏳ Sistema: ligar e desligar a luz noturna; PC sem Bluetooth e PC sem microfone
+- ⏳ Foco: as barras em onda elástica ao escolher a duração, ao iniciar, com o tempo correndo e sob o mouse
+- ⏳ Ilha: passar o mouse devagar no vão até a barra lateral, com o mouse de verdade, e a ilha continuar aberta
+- ⏳ Configurações: ler os textos novos e achar as opções que mudaram de página
+- ⏳ Mídia em tela cheia: arrastar o slider de volume, também com o som desligado
+- ⏳ Desempenho: ligar e desligar o velocímetro no topo da ilha e conferir que os ajustes voltam
+- ⏳ Seções: arrastar, ocultar, religar, desfazer, restaurar e clicar na prévia, com o mouse de verdade
+- ⏳ Discord: conectar pela seção, aceitar no Discord e ver a sala, as pessoas e o anel numa chamada de verdade
+- ⏳ Discord: silenciar pela ilha, fechá-la pelo aviso novo e repetir encerrando à força; olhar se o microfone continua mudo no Discord
+- ⏳ Discord: silenciar, desligar o som, mudar o volume de alguém e sair da chamada pela ilha
+- ⏳ Discord: com música tocando, com um agente trabalhando e com os dois, clicar no microfone da mini ilha
+- ⏳ Discord: fechar e abrir o Discord com a ilha ligada, e trocar de sala no meio da chamada
+- ⏳ Ilha fechada: chamada, música, agente e Mini Orb juntos, e um download no lugar do agente

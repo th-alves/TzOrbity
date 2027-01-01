@@ -13,6 +13,8 @@ public static class AppCatalog
 
     /// <summary>A última lista lida, sem esperar.</summary>
     public static IReadOnlyList<InstalledApp> Known => _known;
+    /// <summary>Teste: outra lista no lugar da que foi lida; devolve a de antes.</summary>
+    internal static IReadOnlyList<InstalledApp> Fixture(IReadOnlyList<InstalledApp> apps) { var before = _known; _known = apps; return before; }
 
     /// <summary>Lê a lista (uns décimos de segundo, fora da interface) e a guarda por 10 minutos.</summary>
     public static Task<IReadOnlyList<InstalledApp>> LoadAsync()

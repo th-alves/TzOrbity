@@ -25,6 +25,45 @@ public static class Changelog
 {
     public static readonly Release[] All =
     {
+        new("4.17.0", new(2027, 1, 2), "O Discord, o Mini Orb e a letra em tela cheia", new[]
+        {
+            "Não Perturbe com página própria: horários, chamadas, foco e quem ainda pode avisar.",
+            "Se você quiser, só a ilha avisa: o balão e o som do Windows ficam desligados.",
+            "Agentes de IA de cara nova, com o andamento do Codex e do OpenCode.",
+            "Responda aos pedidos de permissão do Claude Code e do OpenCode pela ilha.",
+            "Para chamar o Orb, basta dizer \"Orb\". \"E aí, Orb\" continua valendo.",
+            "O Orb entende pedidos do dia a dia, e vários de uma vez.",
+            "Fala livre, opcional: o Orb transcreve o que você diz com o serviço de voz da Microsoft.",
+            "Sistema mostra cada tela, com brilho e frequência, e a rede por cabo ou Wi-Fi.",
+            "Mixer novo, com uma linha por app. Clique no nome da saída para trocar de aparelho.",
+            "Notas com busca, título e menu.",
+            "Seções: arraste para ordenar e veja a prévia da ilha na hora.",
+            "Ilha fechada mais organizada: chamada à esquerda, agente ou download à direita.",
+            "Página Desempenho: um toque deixa a ilha mais leve.",
+            "Barras novas no Foco e capa até a borda na Mídia.",
+            "Configurações com textos mais simples. Algumas opções mudaram de página.",
+            "As Rotinas e o arraste dos cartões saíram do app."
+        }, new[]
+        {
+            "Passar o mouse no vão até a barra lateral não fecha mais a ilha.",
+            "WhatsApp: com a página lenta, a ilha podia apertar Enviar duas vezes.",
+            "A letra e a barra de tempo acompanham vídeos acelerados ou lentos.",
+            "Aberta como administrador, a ilha não ouvia. Agora ela se reabre do jeito comum.",
+            "O brilho de um monitor ligado depois da ilha já pode ser ajustado.",
+            "Espelho: se a câmera é desconectada, a ilha avisa em vez de deixar a imagem parada.",
+            "Tarefas: apagar tem Desfazer, e cliques seguidos apagam uma só.",
+            "Uma imagem feita para travar o computador não enche mais a memória.",
+            "Regras por programa: colar o caminho inteiro do jogo também funciona."
+        })
+        {
+            Lead = "Sua chamada na ilha, um companheiro junto dela e a letra ocupando a tela.",
+            Highlights = new Highlight[]
+            {
+                new("discord", "violet", "Chamada do Discord", "Veja quem está falando e silencie o microfone pela ilha. Não é uma integração oficial.", "integracoes/Conectar o Discord", "Conectar"),
+                new("orb", "accent", "Mini Orb", "Um Orb pequeno mora encaixado embaixo da ilha e reage ao que acontece.", "orb/Mini Orb", "Ver a opção"),
+                new("lyrics", "sky", "Letra em tela cheia", "A letra ocupa a tela no tempo da música, com as cores da capa no fundo.")
+            }
+        },
         new("4.16.0", new(2026, 12, 26), "Avisos com hora para sair", new[]
         {
             "Escolha por quanto tempo cada aviso fica na ilha, de 5 minutos a 1 dia.",

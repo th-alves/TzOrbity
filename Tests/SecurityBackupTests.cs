@@ -201,7 +201,7 @@ static partial class Program
             foreach (bool withoutClipboard in new[] { false, true })
                 Check($"local que não abre é recusado com o motivo (sem fixados: {withoutClipboard})",
                     Backup.StageRestore(foreign, target, withoutClipboard) == 0 && Backup.LastMessage!.Contains("só abre na conta")
-                    && !Backup.LastMessage.Contains("sem fixados") && Directory.GetFiles(target).Length == 0, Backup.LastMessage);
+                    && !Backup.LastMessage.Contains("manter fixados") && Directory.GetFiles(target).Length == 0, Backup.LastMessage);
 
             File.WriteAllBytes(Path.Combine(source, "notes.json"), damaged);
             string outDir = Empty(root);
@@ -288,7 +288,14 @@ static partial class Program
             Check("o que não dá para conferir fica como estava, e nada é apagado", File.ReadAllBytes(broken).SequenceEqual(bad)
                 && Directory.GetFiles(backups).Length == 3);
             byte[] once = File.ReadAllBytes(old);
-            Backup.AutoBackupIfDue();
+            string vault = Path.Combine(dir, "clipboard.bin");
+            byte[]? kept = File.Exists(vault) ? File.ReadAllBytes(vault) : null;
+            File.WriteAllText(vault, "cofre estragado");
+            File.Delete(today!);
+            string? again = Backup.AutoBackupIfDue();
+            Check("um item fixado estragado não deixa as notas sem a cópia do dia", again == today && File.Exists(again)
+                && Entries(again!) is var saved && saved.ContainsKey("notes.json") && !saved.ContainsKey("clipboard.bin"));
+            if (kept != null) File.WriteAllBytes(vault, kept); else File.Delete(vault);
             Check("é regravado uma vez só", File.ReadAllBytes(old).SequenceEqual(once));
             Backup.OpenOldBackups(backups);
             var opened = Entries(old);

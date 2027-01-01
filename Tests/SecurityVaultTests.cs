@@ -121,8 +121,28 @@ static partial class Program
         string corrupt = Path.Combine(dir, "tasks.json");
         File.WriteAllBytes(corrupt, AtRest.Close(corrupt, Utf8("[")));
         AtomicFile.ReadJson<List<TaskItem>>(corrupt);
-        Check("cifrado com JSON quebrado é corrompido, não trancado", AtomicFile.HasUnreadableFiles && !AtomicFile.OnlyLocked && !AtomicFile.SetAsideLocked());
-        File.Delete(corrupt);
+        Check("cifrado com JSON quebrado e sem cópia também pode ser posto de lado", AtomicFile.OnlyLocked && AtomicFile.SetAsideLocked() && !File.Exists(corrupt) && Copies(dir, "tasks.json").Length == 1);
+        AtomicFile.Reset();
+
+        // Estragado e sem cifra: antes, a abertura mandava tentar de novo e fechava, para sempre.
+        string plain = Path.Combine(dir, "events.json");
+        File.WriteAllText(plain, "[{\"Id\":\"a\",\"Ti");
+        AtomicFile.CheckSealed(dir);
+        Check("arquivo estragado sem cópia é achado na abertura", AtomicFile.OnlyLocked && AtomicFile.LockedFiles.SequenceEqual(new[] { Path.GetFullPath(plain) }));
+        Check("e o conteúdo antigo fica guardado", AtomicFile.SetAsideLocked() && Copies(dir, "events.json") is [var saved] && File.ReadAllText(saved).EndsWith("\"Ti"));
+        AtomicFile.Reset();
+
+        File.WriteAllText(plain, "[");
+        File.WriteAllText(plain + ".bak", "[]");
+        using (new FileStream(plain + ".bak", FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            AtomicFile.CheckSealed(dir);
+            Check("com a cópia em uso, nada é posto de lado: ela pode servir", AtomicFile.HasUnreadableFiles && !AtomicFile.OnlyLocked && !AtomicFile.SetAsideLocked());
+        }
+        AtomicFile.Reset();
+        AtomicFile.CheckSealed(dir);
+        Check("e, livre, a cópia volta sozinha", !AtomicFile.HasUnreadableFiles && DiskText(plain) == "[]");
+        File.Delete(plain); File.Delete(plain + ".bak");
         AtomicFile.Reset();
 
         File.WriteAllText(Path.Combine(dir, "water.json.locked-20260101000000-2"), "x");

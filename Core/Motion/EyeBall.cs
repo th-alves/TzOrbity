@@ -98,7 +98,7 @@ public static class EyeBall
     }
 
     // Do rosto de frente para o rosto girado: sobe o ponto à esfera, gira na horizontal, depois na vertical, e olha de frente.
-    static Point Project(double x, double y, double lookX, double lookY, in Face face)
+    internal static Point Project(double x, double y, double lookX, double lookY, in Face face)
     {
         double sx = Math.Clamp(lookX, -1, 1) * face.Turn, sy = Math.Clamp(lookY, -1, 1) * face.Nod;
         double cx = Math.Sqrt(1 - sx * sx), cy = Math.Sqrt(1 - sy * sy);

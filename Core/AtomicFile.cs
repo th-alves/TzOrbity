@@ -12,7 +12,7 @@ public static class AtomicFile
     // Se o reparo falhou (por exemplo, arquivo aberto por outro processo), a próxima
     // gravação ainda precisa preservar o backup válido.
     static readonly HashSet<string> Unrepaired = new(StringComparer.OrdinalIgnoreCase);
-    // Cifrados que não abrem e sem .bak que sirva.
+    // Não abrem nunca (cifrados para outra conta ou estragados) e sem .bak que sirva.
     static readonly HashSet<string> Locked = new(StringComparer.OrdinalIgnoreCase);
     // Cifrados que não abriram e ainda não têm a cópia ".locked-": nada é gravado por cima antes dela.
     static readonly HashSet<string> Uncopied = new(StringComparer.OrdinalIgnoreCase);
@@ -26,7 +26,7 @@ public static class AtomicFile
     {
         get { lock (Gate) return Locked.ToList(); }
     }
-    /// <summary>Tudo o que não abriu está cifrado para outra conta (ou estragado por baixo da cifra): dá para pôr de lado e seguir.</summary>
+    /// <summary>Tudo o que não abriu está cifrado para outra conta ou estragado, e tentar de novo não adianta: dá para pôr de lado e seguir.</summary>
     internal static bool OnlyLocked
     {
         get { lock (Gate) return Locked.Count != 0 && Unreadable.SetEquals(Locked); }
@@ -73,16 +73,16 @@ public static class AtomicFile
     }
 
     /// <summary>
-    /// Os stores carregam sob demanda: a abertura confere já o que está cifrado e não abre, para perguntar uma vez só.
-    /// O resto (JSON corrompido, arquivo em uso) continua com quem carrega.
+    /// Os stores carregam sob demanda: a abertura confere já o que não abre (cifrado para outra conta ou estragado), para
+    /// perguntar uma vez só. Arquivo em uso continua com quem carrega.
     /// </summary>
     internal static void CheckSealed(string dir)
     {
         if (!Directory.Exists(dir)) return;
         foreach (string path in Directory.GetFiles(dir, "*.json").Where(AtRest.Covers))
         {
-            try { AtRest.Open(File.ReadAllBytes(path)); }
-            catch (LockedDataException) { ReadJson<JsonElement>(path); }
+            try { using var doc = JsonDocument.Parse(AtRest.Text(File.ReadAllBytes(path))); }
+            catch (Exception e) when (e is LockedDataException or JsonException) { ReadJson<JsonElement>(path); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Write(e); }
         }
     }
@@ -176,7 +176,7 @@ public static class AtomicFile
         path = Path.GetFullPath(path);
         lock (Gate)
         {
-            bool locked = false;
+            bool locked = false, hopeless = false;
             try
             {
                 Unreadable.Remove(path);
@@ -219,11 +219,14 @@ public static class AtomicFile
                 catch (Exception backupError)
                 {
                     Log.Write($"AtomicFile: recuperação de {Path.GetFileName(path)} pelo .bak falhou: {backupError.Message}");
+                    // Um .bak em uso pode servir daqui a pouco; um que não existe ou também não abre, não. Sem isto, um arquivo
+                    // estragado fechava o app em toda abertura, sem saída.
+                    hopeless = backupError is JsonException or LockedDataException or FileNotFoundException or DirectoryNotFoundException;
                 }
             }
             catch (Exception e) { Log.Write(e); }
             Unreadable.Add(path);
-            if (locked) Locked.Add(path);
+            if (locked || hopeless) Locked.Add(path);
             return new T();
         }
     }
@@ -232,6 +235,41 @@ public static class AtomicFile
         => Deserialize<T>(AtRest.Text(File.ReadAllBytes(path)));
 
     static T Deserialize<T>(string json) where T : new()
-        => JsonSerializer.Deserialize<T>(json, Settings.JsonOpt)
-            ?? throw new JsonException("Arquivo JSON sem dados.");
+    {
+        var data = JsonSerializer.Deserialize<T>(json, Settings.JsonOpt) ?? throw new JsonException("Arquivo JSON sem dados.");
+        Fill(data);
+        return data;
+    }
+
+    /// <summary>
+    /// Um nulo no arquivo (editado à mão, de um backup estragado) entrava em campos que o código nunca espera vazios e
+    /// derrubava a abertura no meio: o processo ficava vivo, sem ilha. Volta o padrão do campo; item nulo sai da lista.
+    /// </summary>
+    internal static void Fill(object data, int depth = 0)
+    {
+        if (depth > 6) return;
+        if (data is System.Collections.IDictionary map)
+        {
+            foreach (var key in map.Keys.Cast<object>().Where(k => map[k] is null).ToList()) map.Remove(key);
+            foreach (var value in map.Values) Fill(value!, depth + 1);
+            return;
+        }
+        if (data is System.Collections.IList list)
+        {
+            if (!list.IsFixedSize) for (int i = list.Count - 1; i >= 0; i--) if (list[i] is null) list.RemoveAt(i);
+            foreach (var item in list) if (item != null) Fill(item, depth + 1);
+            return;
+        }
+        var type = data.GetType();
+        if (type.IsValueType || type.Assembly != typeof(AtomicFile).Assembly) return;
+        object? usual = null;
+        foreach (var p in type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+        {
+            if (p.PropertyType.IsValueType || p.GetIndexParameters().Length > 0 || p.GetSetMethod() is null) continue;
+            if (p.GetValue(data) is { } value) { if (value is not string) Fill(value, depth + 1); continue; }
+            if (type.GetConstructor(Type.EmptyTypes) is null) continue;
+            usual ??= Activator.CreateInstance(type)!;
+            if (p.GetValue(usual) is { } normal) p.SetValue(data, normal);
+        }
+    }
 }

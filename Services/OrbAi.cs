@@ -179,7 +179,7 @@ public sealed class OrbAi
 /// <summary>
 /// Grava um pedido na memória, do chamado até a pessoa parar de falar, para a IA. Nunca vai para o disco.
 /// </summary>
-internal sealed class VoiceClip
+internal sealed class VoiceClip : IClip
 {
     const int Rate = 16000, Lead = 400, Tail = 300;      // o que se guarda antes da primeira palavra e depois da última, em ms
     readonly MemoryStream _pcm = new();
@@ -190,7 +190,8 @@ internal sealed class VoiceClip
     MicSession? _in;
     bool _stopped, _told;
     /// <summary>O microfone não abriu: esta fala não vai chegar.</summary>
-    public volatile bool Failed;
+    public bool Failed => _failed;
+    volatile bool _failed;
 
     public VoiceClip(Action started, Action<byte[]> done, int longest = SpeechGate.Longest)
     {
@@ -211,7 +212,7 @@ internal sealed class VoiceClip
                 }
                 session.Start();
             }
-            catch (Exception e) { Failed = true; Log.Write("orb: gravação do pedido: " + e.Message); }
+            catch (Exception e) { _failed = true; Log.Write("orb: gravação do pedido: " + e.Message); }
         });
     }
 

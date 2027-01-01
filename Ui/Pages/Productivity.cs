@@ -75,6 +75,24 @@ public sealed class ProductivityPage : PageBase
             (_sub as AgendaView)?.Go(day);
             return;
         }
+        if (id == "notes-search")
+        {
+            Select("notes", false);
+            (_sub as NotesView)?.ShowSearch();
+            return;
+        }
+        if (id == "notes-undo")
+        {
+            Select("notes", false);
+            (_sub as NotesView)?.ShowUndo();
+            return;
+        }
+        if (id == "tasks-undo")        // TasksUndo
+        {
+            Select("tasks", false);
+            (_sub as TasksView)?.ShowUndo();
+            return;
+        }
         if (id == "shortcuts-edit")
         {
             Select("shortcuts", false);
@@ -111,10 +129,16 @@ public sealed class ProductivityPage : PageBase
     {
         if (width <= 0) return;
         (_sub as AgendaView)?.Fit(width);
-        bool stacked = width < (_sub is AgendaView ? 430 : 580);
+        bool stacked = width < (_sub is AgendaView ? 430 : _sub is NotesView { Wide: true } ? 600 : 460);
         Grid.SetRow(_toolbar, stacked ? 1 : 0);
         Grid.SetColumn(_toolbar, stacked ? 0 : 1);
         _toolbar.HorizontalAlignment = stacked ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
+    }
+
+    FrameworkElement Hold(NotesView notes)
+    {
+        notes.Widened += () => FitToolbar(_head.ActualWidth);
+        return notes.Toolbar;
     }
 
     void Select(string id, bool animate = true)
@@ -128,7 +152,7 @@ public sealed class ProductivityPage : PageBase
             _ => new ShortcutsView()
         };
         _body.Children.Add(_sub.View);
-        _toolbar.Content = _sub switch { NotesView notes => notes.Toolbar, AgendaView agenda => agenda.Toolbar, _ => null };
+        _toolbar.Content = _sub switch { NotesView notes => Hold(notes), AgendaView agenda => agenda.Toolbar, _ => null };
         FitToolbar(_head.ActualWidth);
         _sub.View.BeginAnimation(UIElement.OpacityProperty, null); _sub.View.Opacity = 1;
         if (animate && Settings.Current.Animations && _sub is PageBase sp) Motion.RevealAll(sp.RevealTargets, 0.0, 0.05, 14, 0.96);
@@ -139,7 +163,7 @@ public sealed class ProductivityPage : PageBase
     }
 }
 
-sealed class TasksView : PageBase
+sealed partial class TasksView : PageBase
 {
     readonly StackPanel _list = new();
     readonly StackPanel _empty = AyaKit.EmptyState(Ico.Make("check-circle", 28, K.Dim, 1.4), "Nenhuma tarefa", "Use o + para adicionar a primeira.");
@@ -344,6 +368,7 @@ sealed class TasksView : PageBase
         // Cartão da lista: vazio = frase centralizada; com tarefas = lista rolável.
         _listHost.Children.Add(_empty);
         _listHost.Children.Add(K.Scroll(_list));
+        BuildUndo();        // TasksUndo
         _card = AyaKit.Card(_listHost, 12, 20);
         // A lista pode encolher ao abrir o formulário e mantém a rolagem.
 
@@ -383,6 +408,7 @@ sealed class TasksView : PageBase
         _shown = true;
         Svc.Tasks.Changed += Refresh;
         Refresh();
+        OfferAgain();       // TasksUndo
     }
 
     public override void Hidden()
@@ -390,6 +416,7 @@ sealed class TasksView : PageBase
         if (!_shown) return;
         _shown = false;
         Svc.Tasks.Changed -= Refresh;
+        _undoTimer.Stop();  // TasksUndo
     }
 
     /// <summary>
@@ -518,7 +545,7 @@ sealed class TasksView : PageBase
         }
         g.Children.Add(col.At(col: 1));
         g.Children.Add(K.IconBtn("\uE91F", "Prioridade: " + PrioName[t.Priority] + " (clique para alterar)", () => { t.Priority = (t.Priority + 2) % 3; Svc.Tasks.Save(); }, 10, 24, 26, PrioColor[t.Priority]).At(col: 2));
-        g.Children.Add(K.IconBtn("\uE74D", "Excluir", () => Svc.Tasks.Remove(t), 12, 26, 26, K.Dim).At(col: 3));
+        g.Children.Add(K.IconBtn("\uE74D", "Excluir", () => Delete(t), 12, 26, 26, K.Dim).At(col: 3));
         return g;
     }
 

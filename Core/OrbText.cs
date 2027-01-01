@@ -7,6 +7,14 @@ namespace TzOrbity;
 /// <summary>O texto que passa pelo Orb: o próprio nome bem escrito e as mensagens do jeito que o usuário escreve. Pura.</summary>
 public static class OrbText
 {
+    /// <summary>
+    /// O que a pessoa diz para chamar. "E aí, Orb" continua valendo. Com o reconhecedor do Windows, as duas formas acordam sozinhas na mesma
+    /// medida, desde que a regra tenha a saída para "outra coisa" (<see cref="OrbGrammar.CallRules"/>).
+    /// </summary>
+    public const string Call = "Orb";
+    /// <summary>A frase da lição de voz. Só o nome é curto demais: ensinado com ele, a voz sozinha acordava 8 a 12 vezes em 3 minutos de conversa.</summary>
+    public const string Lesson = "E aí, Orb";
+
     static readonly Regex Name = new(@"(?<![\p{L}\p{N}])h?[oó]rb[eiy]?(?![\p{L}\p{N}])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>Quem transcreve ouve "Orbe", "Órbi" ou "Orby": em português, a palavra "orb" ganha uma vogal no fim.</summary>

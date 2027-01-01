@@ -20,12 +20,12 @@ static partial class Program
         var app = Application.Current!;
         var shutdown = app.ShutdownMode;
         var context = SynchronizationContext.Current;
-        var ensurePage = CardCatalog.EnsurePage;
         var animations = Settings.Current.Animations;
         var inbox = Hub.Inbox.ToArray();
         var (search, installed, launch, toNumber) = (WhatsApp.Search, WhatsApp.Installed, WhatsApp.Launch, WhatsApp.ToNumber);
         var pending = new TaskCompletionSource<WhatsAppFound>();
         IslandWindow? window = null;
+        var (apps, open) = (AppJump.Apps, AppJump.Launch);
 
         try
         {
@@ -37,7 +37,7 @@ static partial class Program
             Task<WhatsAppFound> outcome = Task.FromResult(new WhatsAppFound(WhatsAppPick.Several, [contact, chosen]));
             WhatsApp.Installed = () => true;
             WhatsApp.Launch = _ => launches++;
-            WhatsApp.ToNumber = (_, _, _) => Task.FromResult(false);
+            WhatsApp.ToNumber = (_, _, _) => Task.FromResult(WhatsAppPick.Opened);
             WhatsApp.Search = (_, selected, _, _, _) => { searches++; exact = selected; return outcome; };
 
             Hub.Inbox.Clear();
@@ -91,7 +91,7 @@ static partial class Program
             var preview = Message("Exemplo", sample: true);
             int beforePreview = searches;
             Hub.Preview(preview);
-            Press("Sim, responder");
+            Press("Responder");
             Submit();
             var frame = new DispatcherFrame();
             long deadline = Environment.TickCount64 + 2000;
@@ -105,7 +105,7 @@ static partial class Program
             win.CloseBanner();
 
             win.ShowBanner(later);
-            Press("Sim, responder");
+            Press("Responder");
             outcome = Task.FromResult(new WhatsAppFound(WhatsAppPick.Several, [contact, chosen]));
             Submit();
             pending = new TaskCompletionSource<WhatsAppFound>();
@@ -116,18 +116,68 @@ static partial class Program
             app.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
             Check("resposta pelo banner limpa o aviso mesmo se a confirmação chega após fechar", Hub.Inbox.SequenceEqual([other]));
             Check("as respostas simuladas não abrem o WhatsApp", launches == 0);
+            InboxFilter(app);
+
+            var opened = new List<string>();
+            AppJump.Apps = () => Task.FromResult<IReadOnlyList<InstalledApp>>([new("WhatsApp", WhatsApp.AppId)]);
+            AppJump.Launch = one => opened.Add(one.Id);
+            var tapped = Message("Toquei");
+            tapped.AppId = WhatsApp.AppId;
+            Hub.Inbox.Add(tapped);
+            win.ShowBanner(tapped);
+            win.FollowBanner();
+            app.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Check("tocar no balão abre o aplicativo que avisou e tira o aviso", opened.SequenceEqual([WhatsApp.AppId]) && !win.IsBanner && Hub.Inbox.SequenceEqual([other]));
+            var unknown = new InboxItem { Source = "Outro", Title = "Aviso", AppId = @"C:\nao\existe" };
+            Hub.Inbox.Add(unknown);
+            win.ShowBanner(unknown);
+            win.FollowBanner();
+            app.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Check("o que não está no menu Iniciar não é aberto e o aviso fica", opened.Count == 1 && Hub.Inbox.Contains(unknown));
         }
         finally
         {
             window?.Close();
+            (AppJump.Apps, AppJump.Launch) = (apps, open);
             pending.TrySetCanceled();
-            CardCatalog.EnsurePage = ensurePage;
             Hub.Inbox.Clear();
             foreach (var item in inbox) Hub.Inbox.Add(item);
             (WhatsApp.Search, WhatsApp.Installed, WhatsApp.Launch, WhatsApp.ToNumber) = (search, installed, launch, toNumber);
             Settings.Current.Animations = animations;
             SynchronizationContext.SetSynchronizationContext(context);
             app.ShutdownMode = shutdown;
+        }
+    }
+
+    /// <summary>A página Notificações: o trilho filtra por aplicativo e o Limpar só leva o que está à vista.</summary>
+    static void InboxFilter(Application app)
+    {
+        var before = Hub.Inbox.ToArray();
+        var page = new InboxPage();
+        try
+        {
+            Hub.Inbox.Clear();
+            var chat = new InboxItem { Source = "WhatsApp", Title = "Marina", Text = "Oi" };
+            var water = new InboxItem { Source = "Água", Title = "Beber água" };
+            Hub.Inbox.Add(chat);
+            Hub.Inbox.Add(water);
+            page.Shown();
+            static IEnumerable<Button> Under(DependencyObject at) => LogicalTreeHelper.GetChildren(at).OfType<DependencyObject>()
+                .SelectMany(c => (c is Button b ? new[] { b } : Array.Empty<Button>()).Concat(Under(c)));
+            void Click(string start) => Under(page.Root).First(b => AutomationProperties.GetName(b).StartsWith(start, StringComparison.Ordinal))
+                .RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Click("Mostrar Água");
+            Click("Limpar Água");
+            app.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Check("filtrado por aplicativo, o Limpar só leva os dele", Hub.Inbox.SequenceEqual([chat]));
+            Click("Limpar tudo");
+            Check("sem filtro, o Limpar leva tudo", Hub.Inbox.Count == 0);
+        }
+        finally
+        {
+            page.Hidden();
+            Hub.Inbox.Clear();
+            foreach (var item in before) Hub.Inbox.Add(item);
         }
     }
 }

@@ -48,29 +48,35 @@ internal static class TrackTransition
 /// <summary>Vinil, informações da faixa e letra no mesmo espaço, sem redimensionar a ilha.</summary>
 public sealed class MediaPage : PollingPage
 {
-    const double Diameter = 156, LabelSize = 72;
-    readonly Grid _disc = new() { Width = Diameter, Height = Diameter, RenderTransformOrigin = new Point(.5, .5) };
-    readonly Grid _label = new() { Width = LabelSize, Height = LabelSize, Background = K.CardStrong };
-    readonly Image _cover = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-    // A miniatura é o fundo de um Border com CornerRadius (e não um Image com Clip): o canto arredondado
-    // vale nos quatro cantos, inclusive embaixo, sem vazar pelo recorte.
-    readonly ImageBrush _bgBrush = new() { Stretch = Stretch.UniformToFill };
-    readonly Border _bg = new() { Opacity = .28, CornerRadius = new CornerRadius(K.Radius), IsHitTestVisible = false };
+    const double Diameter = 156;
+    readonly Vinyl _disc = new();
+    readonly Image _cover;
+    // A capa passa das margens da página até a beirada da ilha, que a recorta: sem isso sobrava uma moldura preta
+    // em volta. Bleed cobre as margens, a faixa dos olhos e os ombros do Clássico, com folga para o deslize da página.
+    const double Bleed = 44, Melt = 56, Soft = 40;
+    readonly ImageBrush _bgBrush = new() { Stretch = Stretch.Fill };
+    readonly Border _bg = new() { Opacity = .28, Margin = new Thickness(-Bleed), IsHitTestVisible = false };
+    BitmapSource? _washOf;
+    (BitmapSource? Cover, int W, int H) _washed;
     // Véu escuro entre a capa e o conteúdo: garante contraste do cabeçalho, dos textos e dos botões
-    // mesmo quando a miniatura de fundo é clara. Reforçado no topo (cabeçalho) e no pé (controles).
-    readonly Border _scrim = new() { Background = Scrim(), CornerRadius = new CornerRadius(K.Radius), IsHitTestVisible = false };
+    // mesmo quando a miniatura de fundo é clara. Um pouco mais forte no topo (cabeçalho) e no pé (controles), mas
+    // sem apagar o desfoque da beirada, que voltaria a parecer uma moldura.
+    readonly Border _scrim = new() { Background = Scrim(), Margin = new Thickness(-Bleed), IsHitTestVisible = false };
     readonly AyaHeader _header = new("");
     readonly TextBlock _title = K.T("Nada tocando", 19, K.Fg, true);
     readonly TextBlock _artist = K.T("", 13, K.Dim);
+    readonly Button _back = ActionButton("\uE892", "Anterior", () => Svc.Media.Prev(), 15, 34, 34, K.Fg),
+        _next = ActionButton("\uE893", "Próxima", () => Svc.Media.Next(), 15, 34, 34, K.Fg);
     readonly TextBlock _cur = K.Num("00:00", 11, K.Fg), _dur = K.Num("--:--", 11, K.Fg);
     readonly PillSlider _prog = new PillSlider
     {
-        ReadOnly = true, Fill = K.Fg, Height = 18, TrackHeight = 4, ShowThumb = true, ThumbRadius = 5, Halo = false,
-        Snake = true
+        ReadOnly = true, Fill = K.Fg, Height = 18, TrackHeight = 4, ThumbRadius = 5, Halo = false,
+        Snake = true, Scrub = true
     }.Named("Progresso da música");
-    readonly Button _play, _lyricsBtn, _volume;
-    readonly ContextMenu _options = new();
-    readonly MenuItem _shuffle = new() { Header = "Aleatório" }, _repeat = new() { Header = "Repetir" };
+    readonly Button _play, _lyricsBtn, _volume, _full;
+    internal Button LiveFull => _full;
+    readonly Action _syncVolume, _syncOptions;
+    readonly ContextMenu _options;
     readonly StackPanel _info = new() { VerticalAlignment = VerticalAlignment.Center };
     readonly Grid _lyricsHost = new() { ClipToBounds = true, Visibility = Visibility.Collapsed };
     readonly LyricsPane _pane = new();
@@ -81,91 +87,44 @@ public sealed class MediaPage : PollingPage
     bool _lyricsOn;
     bool _trackReady;
     bool? _playing;
-    readonly RotateTransform _rotation = new();
-    MotionHandle? _spin;
-    readonly Border _labelIcon = new() { Child = Ico.Make("music", 26, K.Faint, 1.6) };
-    string _labelIconId = "music";
-
     void SyncSpin()
     {
         bool on = PillSlider.MediaMotionEnabled(Polling);
         _prog.Flowing = on;
-        if (!on)
-        {
-            _spin?.Stop();
-            _spin = null;
-            return;
-        }
-        if (_spin?.IsAlive == true) return;
-        double start = _rotation.Angle;
-        _spin = MotionEngine.Wave(_rotation, RotateTransform.AngleProperty,
-            t => (start + 360 * t / Tz.VinylPeriod) % 360);
+        _disc.Spin(on);
     }
-    public override FrameworkElement Hero => _label;
+    public override FrameworkElement Hero => _disc.Label;
     public override bool KeepOpen => _options.IsOpen;
 
     static Brush Scrim()
     {
         var c = K.BgColor;
         var g = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
-        g.GradientStops.Add(new GradientStop(Color.FromArgb(0xE6, c.R, c.G, c.B), 0.0));
-        g.GradientStops.Add(new GradientStop(Color.FromArgb(0xC4, c.R, c.G, c.B), 0.34));
-        g.GradientStops.Add(new GradientStop(Color.FromArgb(0xAD, c.R, c.G, c.B), 0.62));
-        g.GradientStops.Add(new GradientStop(Color.FromArgb(0xE3, c.R, c.G, c.B), 1.0));
+        g.GradientStops.Add(new GradientStop(Color.FromArgb(0xB4, c.R, c.G, c.B), 0.0));
+        g.GradientStops.Add(new GradientStop(Color.FromArgb(0xAE, c.R, c.G, c.B), 0.34));
+        g.GradientStops.Add(new GradientStop(Color.FromArgb(0xB0, c.R, c.G, c.B), 0.62));
+        g.GradientStops.Add(new GradientStop(Color.FromArgb(0xBC, c.R, c.G, c.B), 1.0));
         g.Freeze();
         return g;
     }
 
-    /// <summary>Botão de ação com superfície própria (cartão escuro + contorno) para não sumir sobre a capa.</summary>
-    static Button ActionButton(string glyph, string tip, Action click, double size, double w, double h, Brush fg, Brush? bg = null)
-    {
-        var b = K.IconBtn(glyph, tip, click, size, w, h, fg);
-        b.Style = K.Fill;
-        b.Background = bg ?? K.CardStrong;
-        b.BorderBrush = bg == null ? K.CardStroke : Brushes.Transparent;
-        b.BorderThickness = new Thickness(1);
-        return b;
-    }
+    static Button ActionButton(string glyph, string tip, Action click, double size, double w, double h, Brush fg, Brush? bg = null) =>
+        MediaKit.Action(glyph, tip, click, size, w, h, fg, bg);
 
     public MediaPage()
     {
-        // A capa chega em alta resolução e é reduzida para a etiqueta/fundo: o modo HighQuality
-        // (Fant) evita o serrilhado da escala bilinear padrão do WPF.
-        RenderOptions.SetBitmapScalingMode(_cover, BitmapScalingMode.HighQuality);
+        _cover = _disc.Cover;
+        (_options, _syncOptions) = MediaKit.Options();
+        // Reduzida para o fundo: o modo HighQuality (Fant) evita o serrilhado da escala padrão.
         RenderOptions.SetBitmapScalingMode(_bgBrush, BitmapScalingMode.HighQuality);
         _bg.Background = _bgBrush;
-        _disc.UseLayoutRounding = false;
-        _disc.SnapsToDevicePixels = false;
-        _disc.RenderTransform = _rotation;
+        _bg.SizeChanged += (_, _) => Wash();
         Root.Children.Add(_bg);
         Root.Children.Add(_scrim);
         var layout = K.Cols("*", "2*");
         layout.ColumnDefinitions[0].MaxWidth = Diameter + K.Gap;
         Root.Children.Add(layout);
 
-        // Os sulcos compartilham um único desenho congelado. Só a arte da etiqueta muda entre faixas.
-        var grooves = new DrawingGroup();
-        using (var dc = grooves.Open())
-        {
-            var center = new Point(Diameter / 2, Diameter / 2);
-            dc.DrawEllipse(K.Card, new Pen(K.CardStroke, 1), center, Diameter / 2 - 1, Diameter / 2 - 1);
-            var fine = new Pen(AyaKit.Soft(K.Fg, 12), .8);
-            var band = new Pen(K.RowHover, 1);
-            for (int r = 74; r > LabelSize / 2; r -= 3)
-                dc.DrawEllipse(null, r % 4 == 0 ? band : fine, center, r, r);
-        }
-        grooves.Freeze();
-        _disc.Children.Add(new Image { Source = new DrawingImage(grooves), IsHitTestVisible = false });
-        K.RoundClip(_label, LabelSize / 2);
-        _label.Children.Add(_labelIcon.Vc());
-        AutomationProperties.SetName(_cover, "Capa do álbum");
-        _label.Children.Add(_cover);
-        _disc.Children.Add(_label);
-        _disc.Children.Add(new System.Windows.Shapes.Ellipse { Width = 6, Height = 6, Fill = K.Ink, Stroke = K.Stroke, StrokeThickness = 1 });
-        _shuffle.Click += (_, _) => Svc.Media.ToggleShuffle();
-        _repeat.Click += (_, _) => Svc.Media.CycleRepeat();
-        _options.Items.Add(_shuffle);
-        _options.Items.Add(_repeat);
         var discButton = new Button
         {
             Style = K.Ghost, Padding = new Thickness(0), Background = K.Clear, Tag = new CornerRadius(Diameter / 2),
@@ -194,29 +153,30 @@ public sealed class MediaPage : PollingPage
         bar.Children.Add(_cur);
         bar.Children.Add(_prog.At(col: 1).M(10, 0, 10, 0).Vc());
         bar.Children.Add(_dur.At(col: 2));
+        SeekBar.Bind(_prog, ShowTime, Tick);
         right.Children.Add(bar.At(row: 2));
 
         var controls = K.Cols("auto", "*", "auto");
         _lyricsBtn = ActionButton("", "Buscar letra da música", () => SetLyrics(!_lyricsOn), 16, 34, 34, K.Fg);
         _lyricsBtn.Content = Bubble(K.Fg);
-        controls.Children.Add(_lyricsBtn);
+        // Do mesmo tamanho do outro lado, para o tocar ficar no meio.
+        controls.Children.Add(new Border { Width = 76, Child = _lyricsBtn, Background = null });
+        _lyricsBtn.HorizontalAlignment = HorizontalAlignment.Left;
         var transport = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
-        transport.Children.Add(ActionButton("\uE892", "Anterior", () => Svc.Media.Prev(), 15, 34, 34, K.Fg));
+        transport.Children.Add(_back);
         _play = ActionButton("\uE768", "Reproduzir ou pausar", () => Svc.Media.PlayPause(), 19, 44, 34, K.Ink, K.White);
         transport.Children.Add(_play.M(8, 0, 8, 0));
-        transport.Children.Add(ActionButton("\uE893", "Próxima", () => Svc.Media.Next(), 15, 34, 34, K.Fg));
+        transport.Children.Add(_next);
         controls.Children.Add(transport.At(col: 1));
-        _volume = AyaKit.Circle("volume", "Volume do sistema", () => Svc.Audio.Muted = !Svc.Audio.Muted, 34, K.CardStrong, K.Fg, 18);
-        _volume.Style = K.Fill;
-        _volume.BorderBrush = K.CardStroke;
-        _volume.BorderThickness = new Thickness(1);
-        _volume.PreviewMouseWheel += (_, e) =>
-        {
-            float to = Svc.Audio.Volume + Math.Sign(e.Delta) * .02f;
-            if (e.Delta > 0) Svc.Audio.SetLevel(to); else Svc.Audio.Volume = to;
-            e.Handled = true;
-        };
-        controls.Children.Add(_volume.At(col: 2));
+        (_volume, _syncVolume) = MediaKit.Volume();
+        _full = AyaKit.Circle("maximize", "Tela cheia", OpenFull, 34, K.CardStrong, K.Fg, 15);
+        _full.Style = K.Fill;
+        _full.BorderBrush = K.CardStroke;
+        _full.BorderThickness = new Thickness(1);
+        var ends = new StackPanel { Orientation = Orientation.Horizontal };
+        ends.Children.Add(_volume);
+        ends.Children.Add(_full.M(8));
+        controls.Children.Add(ends.At(col: 2));
         right.Children.Add(controls.At(row: 3).M(0, 6));
         _lt.Tick += (_, _) => SyncLyrics();
         _t.Tick += (_, _) => Tick();
@@ -251,6 +211,7 @@ public sealed class MediaPage : PollingPage
         _pane.Update(1);
     }
 
+    internal bool Washed => _bgBrush.ImageSource != null;
     internal bool HasCoverReferences => _cover.Source != null || _bgBrush.ImageSource != null;
 
     internal bool ShotDiscOk()
@@ -309,36 +270,50 @@ public sealed class MediaPage : PollingPage
         var m = Svc.Media;
         var s = Settings.Current;
         _cover.Stretch = s.CoverContain ? Stretch.Uniform : Stretch.UniformToFill;
-        _bgBrush.ImageSource = s.MediaBlurBackground ? m.Cover : null;
+        _washOf = s.MediaBlurBackground ? m.Cover : null;
+        Wash();
         _prog.Fill = s.DynamicCoverColor && m.Cover != null ? new SolidColorBrush(m.Accent) : K.Fg;
+    }
+
+    /// <summary>
+    /// Refaz o fundo só quando a capa ou o tamanho mudam. A conta sai da thread da interface, para a abertura e a troca
+    /// de faixa não perderem quadros; até ela acabar, fica o fundo anterior.
+    /// </summary>
+    async void Wash()
+    {
+        _scrim.Visibility = _washOf != null ? Visibility.Visible : Visibility.Collapsed;
+        if (_washOf == null) { _bgBrush.ImageSource = null; _washed = default; return; }
+        if (_bg.ActualWidth < 1 || _bg.ActualHeight < 1) return;      // ainda sem medida: o SizeChanged chama de novo
+        double dpi = Math.Min(1.5, VisualTreeHelper.GetDpi(_bg).DpiScaleX);
+        var want = (_washOf, (int)Math.Ceiling(_bg.ActualWidth * dpi), (int)Math.Ceiling(_bg.ActualHeight * dpi));
+        if (_washed == want) return;
+        _washed = want;
+        BitmapSource Paint() => CoverWash.Make(want._washOf, want.Item2, want.Item3, Bleed * dpi, Melt * dpi, Soft * dpi);
+        try
+        {
+            var made = want._washOf.IsFrozen && MotionOn ? await Task.Run(Paint) : Paint();
+            if (_washed == want) _bgBrush.ImageSource = made;      // a capa ou a medida pode ter mudado nesse meio-tempo
+        }
+        catch (Exception e)
+        {
+            Log.Write(e);
+            if (_washed == want) _bgBrush.ImageSource = null;
+        }
     }
 
     void ReleaseHiddenCover()
     {
         if (Polling || Root.IsVisible) return;
         _cover.Source = null;
-        _bgBrush.ImageSource = null;
+        _washOf = null;
+        Wash();
     }
 
-    void OnVolume()
-    {
-        bool muted = Svc.Audio.Muted;
-        float level = Svc.Audio.Volume;
-        string icon = muted || level == 0 ? "volume-off" : level < .5 ? "volume-low" : "volume";
-        _volume.Content = Ico.Make(icon, 18, K.Fg, 1.8);
-        string action = muted ? "Ativar som" : "Silenciar";
-        _volume.ToolTip = $"{action} · Volume do sistema {level:P0} · Role para ajustar";
-        AutomationProperties.SetName(_volume, $"{action} o som do sistema, volume {level:P0}");
-    }
+    void OnVolume() => _syncVolume();
 
-    /// <summary>Sem capa, o rótulo do vinil usa a plataforma reconhecida (Netflix, Prime Video...) ou a nota musical.</summary>
-    void SyncLabelIcon(MediaService m)
-    {
-        string id = m.Platform != VideoPlatform.None ? Ico.PlatformIcon(m.Platform) : "music";
-        if (id == _labelIconId) return;
-        _labelIcon.Child = Ico.Make(id, 26, K.Faint, 1.6);
-        _labelIconId = id;
-    }
+    void OpenFull() => IslandWindow.Instance?.OpenStage();
+    /// <summary>De onde o disco sai voando para a tela cheia.</summary>
+    internal Vinyl Disc => _disc;
 
     void SetLyrics(bool on)
     {
@@ -376,7 +351,7 @@ public sealed class MediaPage : PollingPage
         _pane.Visibility = plain ? Visibility.Collapsed : Visibility.Visible;
         if (!enabled)
         {
-            _pane.SetMessage(Settings.Ephemeral ? "Letras indisponíveis no modo temporário" : "Ative as letras em Configurações → Mídia e som");
+            _pane.SetMessage(Settings.Ephemeral ? "Letras indisponíveis no modo temporário" : "Ative as letras em Configurações, Mídia");
             return;
         }
         switch (l.State)
@@ -406,10 +381,17 @@ public sealed class MediaPage : PollingPage
 
     void Tick()
     {
+        SeekBar.Sync(_prog);
+        _prog.ShowThumb = !_prog.ReadOnly;                 // a bolinha promete arrastar: só aparece quando dá
         var (p, d) = Svc.Media.Timeline();
         _prog.Value = d > 0 ? p / d : 0;
         if (_lyricsOn && !Svc.Media.Playing && Svc.Lyrics.State == LyricsState.Synced)
             _pane.Update(Svc.Lyrics.IndexAt(p + .25));
+        if (!_prog.Dragging) ShowTime(p, d);
+    }
+
+    void ShowTime(double p, double d)
+    {
         _cur.Text = K.Fmt(p);
         _dur.Text = d > 0 ? "−" + K.Fmt(Math.Max(0, d - p)) : "--:--";
     }
@@ -420,11 +402,13 @@ public sealed class MediaPage : PollingPage
         var m = Svc.Media;
         SyncLook();
         TrackTransition.Update(_cover, _title, _artist, ref _trackReady, Polling && MotionOn);
-        SyncLabelIcon(m);
+        _disc.Icon(m);
         SyncSpin();
         bool playing = m.Playing;
         // O SMTC pode mudar a posição em pausa sem avisar o serviço.
-        _t.IsEnabled = Polling && m.HasSession;
+        _t.IsEnabled = Polling && m.HasSession && !m.HeardOnly;
+        // O que não funcionaria não aparece; o lugar fica, para o tocar/pausar não sair do meio.
+        _back.Visibility = _next.Visibility = _prog.Visibility = _cur.Visibility = _dur.Visibility = m.HeardOnly ? Visibility.Hidden : Visibility.Visible;
         if (_playing != playing)
         {
             bool animate = _playing.HasValue && Polling && MotionOn;
@@ -432,11 +416,8 @@ public sealed class MediaPage : PollingPage
             _playing = playing;
             if (animate && _play.Content is FrameworkElement playIcon) Motion.IconIn(playIcon);
         }
-        _shuffle.IsEnabled = m.CanShuffle;
-        _shuffle.IsChecked = m.Shuffle;
-        _repeat.IsEnabled = m.CanRepeat;
-        _repeat.IsChecked = m.Repeat != MediaPlaybackAutoRepeatMode.None;
-        _repeat.Header = m.Repeat == MediaPlaybackAutoRepeatMode.Track ? "Repetir faixa" : "Repetir";
+        _full.IsEnabled = m.HasSession;
+        _syncOptions();
         Tick();
         if (_lyricsOn) RequestLyrics();
     }

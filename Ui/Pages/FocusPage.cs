@@ -27,12 +27,12 @@ public sealed class FocusPage : PollingPage
     int _tab;
 
     // Pomodoro
-    TimerWater _pTank = null!;
+    TimerBars _pBars = null!;
     readonly TextBlock _pTime = K.Num("25:00", 54, Orange), _pPhase = K.T("Foco", 10.5, K.Dim);
     readonly TextBlock _pShortV = K.T("", 13, Orange, true), _pLongV = K.T("", 13, Orange, true),
                       _pCyclesV = K.T("", 13, Orange, true), _pDoneV = K.T("", 13, Orange, true);
     // Timer
-    TimerWater _tTank = null!;
+    TimerBars _tBars = null!;
     readonly TextBlock _tTime = K.Num("10:00", 54, Orange);
     // Cronômetro
     readonly TextBlock _wTime = K.Num("0:00.00", 60, K.Fg);
@@ -79,13 +79,13 @@ public sealed class FocusPage : PollingPage
     }
 
     /// <summary>
-    /// Quantas barras guardam água e até onde. Parado, as barras mostram a duração escolhida, cheias; iniciado, o
-    /// tanque tem o tamanho da duração (ao menos uma barra) e sobe com o tempo decorrido.
+    /// Quantas barras fazem parte da duração e quanto do total está cheio. Parado, elas mostram a duração escolhida,
+    /// cheias; iniciado (ao menos uma barra), esvaziam e enchem uma por vez com o tempo decorrido.
     /// </summary>
-    internal static (int Windows, double Level) Fill(bool started, double totalMinutes, double progress) =>
+    internal static (int Bars, double Level) Fill(bool started, double totalMinutes, double progress) =>
         (Math.Clamp((int)(totalMinutes / Cell), started ? 1 : 0, Blocks), started ? progress : 1);
 
-    internal static Grid BuildBlocks(out TimerWater water, Action<int> pick)
+    internal static Grid BuildBlocks(out TimerBars bars, Action<int> pick)
     {
         var g = K.Rows("18", "*", "18");
         g.UseLayoutRounding = true;
@@ -110,7 +110,7 @@ public sealed class FocusPage : PollingPage
                 Style = K.Ghost, Tag = new CornerRadius(8), Background = track, Cursor = Cursors.Hand,
                 Padding = new Thickness(0)
             };
-            // A célula é a janela da água: o template Ghost centraliza o conteúdo do botão, e a célula
+            // A célula dá a medida da barra: o template Ghost centraliza o conteúdo do botão, e a célula
             // inteira acompanha a largura da ilha.
             var cell = new Grid { ClipToBounds = true };
             cell.Children.Add(b);
@@ -120,10 +120,10 @@ public sealed class FocusPage : PollingPage
             FK.Accessible(b, $"Definir {minutes} minutos");
             g.Children.Add(cell.At(row: 1, col: 2 * i));
         }
-        // Um elemento só por cima de todas: a onda atravessa de uma barra para a outra.
-        water = new TimerWater(cells);
-        Grid.SetColumnSpan(water, g.ColumnDefinitions.Count);
-        g.Children.Add(water.At(row: 1));
+        // Um elemento só por cima de todas: o preenchimento passa de uma barra para a outra.
+        bars = new TimerBars(cells);
+        Grid.SetColumnSpan(bars, g.ColumnDefinitions.Count);
+        g.Children.Add(bars.At(row: 1));
         return g;
     }
 
@@ -205,7 +205,7 @@ public sealed class FocusPage : PollingPage
 
     void BuildPomo()
     {
-        var blocks = BuildBlocks(out _pTank, m =>
+        var blocks = BuildBlocks(out _pBars, m =>
         {
             // Numa pausa já iniciada as barras mostram a pausa: mudar o foco ali não teria efeito visível.
             if (F.Pomo.Running || (F.Pomo.Touched && F.Pomo.Phase != FocusPhase.Focus)) return;
@@ -319,7 +319,7 @@ public sealed class FocusPage : PollingPage
 
     void BuildTimer()
     {
-        var blocks = BuildBlocks(out _tTank, m =>
+        var blocks = BuildBlocks(out _tBars, m =>
         {
             if (F.Timer.Running) return;
             F.TimerSet(m);
@@ -329,13 +329,13 @@ public sealed class FocusPage : PollingPage
         _tTime.ToolTip = "Role o mouse ou use ↑↓ (Shift = de 5 em 5)";
         FK.Focusable(_tTime, "Timer: minutos");
         FK.SetOwnsArrows(_tTime, true);
-        _tTime.PreviewMouseWheel += (_, e) => { if (Adjust(true, e.Delta > 0 ? 1 : -1)) e.Handled = true; };
+        _tTime.PreviewMouseWheel += (_, e) => { if (Adjust(e.Delta > 0 ? 1 : -1)) e.Handled = true; };
         _tTime.KeyDown += (_, e) =>
         {
             int dir = e.Key switch { Key.Up or Key.Right => 1, Key.Down or Key.Left => -1, _ => 0 };
             if (dir == 0) return;
             e.Handled = true;
-            Adjust(true, dir);
+            Adjust(dir);
         };
         var main = Countdown(blocks, _tTime, K.T("Timer", 10.5, K.Dim), "timer");
         _pTimer.Children.Add(main);
@@ -416,7 +416,7 @@ public sealed class FocusPage : PollingPage
         _pWater.Children.Add(main);
     }
 
-    bool Adjust(bool minutes, int dir)
+    bool Adjust(int dir)
     {
         if (F.Timer.Running || dir == 0) return false;
         int step = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? 5 : 1;
@@ -536,9 +536,9 @@ public sealed class FocusPage : PollingPage
             MotionEngine.Jump(_wRing, RingArc.ValueProperty, _wRingTarget);
         ClosePicker();
         SyncAction(false);
-        // Polling já é false: os dois tanques assentam e soltam o mar.
-        SyncPomoWater();
-        SyncTimerWater();
+        // Polling já é false: as barras assentam e soltam o relógio.
+        SyncPomoBars();
+        SyncTimerBars();
         _header.Stop();
         F.Tick -= OnTick; W.Changed -= OnWater;
     }
@@ -581,34 +581,34 @@ public sealed class FocusPage : PollingPage
         var pm = F.Pomo; var cfg = Settings.Current;
         _pTime.Text = FocusService.FormatRemaining(pm.Remaining);
         _pPhase.Text = pm.PhaseLabel;
-        SyncPomoWater();
+        SyncPomoBars();
         _pShortV.Text = $"{cfg.ShortBreakMinutes} min";
         _pLongV.Text = $"{cfg.LongBreakMinutes} min";
         _pCyclesV.Text = $"{cfg.SessionsBeforeLongBreak}";
-        int done = F.History.MinutesOn(DateOnly.FromDateTime(DateTime.Today)) / Math.Max(1, cfg.FocusMinutes);
+        int done = F.History.SessionsOn(DateOnly.FromDateTime(DateTime.Today), cfg.FocusMinutes);
         _pDoneV.Text = $"{done}";
     }
 
     void RefreshTimer()
     {
         _tTime.Text = FocusService.FormatRemaining(F.Timer.Remaining);
-        SyncTimerWater();
+        SyncTimerBars();
     }
 
-    void SyncPomoWater()
+    void SyncPomoBars()
     {
         var pm = F.Pomo;
         bool started = pm.Touched;
-        var (windows, level) = Fill(started, started ? pm.Total.TotalMinutes : Settings.Current.FocusMinutes, pm.Progress);
-        _pTank.Set(windows, level, started, pm.Running, Polling && _tab == 1);
+        var (bars, level) = Fill(started, started ? pm.Total.TotalMinutes : Settings.Current.FocusMinutes, pm.Progress);
+        _pBars.Set(bars, level, started, pm.Running, Polling && _tab == 1);
     }
 
-    void SyncTimerWater()
+    void SyncTimerBars()
     {
         var timer = F.Timer;
         bool started = timer.Touched;
-        var (windows, level) = Fill(started, timer.Total.TotalMinutes, timer.Progress);
-        _tTank.Set(windows, level, started, timer.Running, Polling && _tab == 0);
+        var (bars, level) = Fill(started, timer.Total.TotalMinutes, timer.Progress);
+        _tBars.Set(bars, level, started, timer.Running, Polling && _tab == 0);
     }
 
     static string Fmt2(TimeSpan t) => $"{(int)t.TotalMinutes}:{t.Seconds:00}.{t.Milliseconds / 10:00}";

@@ -60,9 +60,6 @@ public static class YouTubeArt
     public static bool IsBrowser(string? appId) =>
         BrowserTokens.Any(t => appId?.Contains(t, StringComparison.OrdinalIgnoreCase) == true);
 
-    /// <summary>Mantido para chamadas antigas: hoje vale para qualquer navegador conhecido.</summary>
-    public static bool IsChrome(string? appId) => IsBrowser(appId);
-
     /// <summary>Plataforma de streaming conhecida pela URL aberta no navegador (None se não for reconhecida).</summary>
     public static VideoPlatform PlatformFromUrl(string? url)
     {
@@ -177,9 +174,6 @@ public static class YouTubeArt
         catch (Exception e) { Log.Write(e); }
         return null;
     }
-
-    /// <summary>Id do vídeo do YouTube na aba ativa (mantido para chamadas/testes antigos).</summary>
-    public static string? ActiveVideoId(string? title) => ParseVideoId(ActiveAddress(title));
 
     static string? AddressFromWindow(AutomationElement w, CancellationToken token = default)
     {
@@ -363,7 +357,7 @@ public static class YouTubeArt
         if (string.IsNullOrWhiteSpace(s)) return "";
         string t = s.Trim();
         if (t.EndsWith(" - YouTube", StringComparison.OrdinalIgnoreCase)) t = t[..^10];
-        string d = t.Normalize(NormalizationForm.FormD);
+        string d = t.NormalizeAny(NormalizationForm.FormD);
         var sb = new StringBuilder(d.Length);
         bool space = false;
         foreach (char c in d)
@@ -393,7 +387,8 @@ public static class YouTubeArt
                 using (var cts = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
                     cts.CancelAfter(ScanTimeout);
-                    try { url = await Task.Run(() => ActiveAddress(title, cts.Token), cts.Token).ConfigureAwait(false); }
+                    // WaitAsync: uma pergunta ao navegador ocupado não se interrompe, e já segurou a faixa nova por mais de 30 s.
+                    try { url = await Task.Run(() => ActiveAddress(title, cts.Token), cts.Token).WaitAsync(cts.Token).ConfigureAwait(false); }
                     catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                     catch (OperationCanceledException) { url = null; }
                 }
@@ -404,7 +399,7 @@ public static class YouTubeArt
                     cts.CancelAfter(ScanTimeout);
                     try
                     {
-                        var session = await Task.Run(() => SessionAddress(title!, cts.Token), cts.Token).ConfigureAwait(false);
+                        var session = await Task.Run(() => SessionAddress(title!, cts.Token), cts.Token).WaitAsync(cts.Token).ConfigureAwait(false);
                         seen = session.Seen;
                         url = session.Url;
                     }
@@ -439,10 +434,6 @@ public static class YouTubeArt
         catch (Exception e) { Log.Write(e); }
         return (VideoPlatform.None, null);
     }
-
-    /// <summary>Prefere a arte HD do YouTube (ou da plataforma da página); mantido para chamadas antigas.</summary>
-    public static async Task<BitmapImage?> CoverAsync(string? title, CancellationToken token = default)
-        => (await ResolveAsync(title, token).ConfigureAwait(false)).Cover;
 
     internal static async Task<BitmapImage?> FetchYouTubeAsync(string id, CancellationToken token)
     {

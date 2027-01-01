@@ -19,6 +19,7 @@ public static class Svc
     static readonly Lazy<BatteryService> _battery = L<BatteryService>();
     static readonly Lazy<AudioService> _audio = L<AudioService>();
     static readonly Lazy<BrightnessService> _brightness = L<BrightnessService>();
+    static readonly Lazy<ScreenService> _screens = L<ScreenService>();
     static readonly Lazy<BluetoothService> _bluetooth = L<BluetoothService>();
     static readonly Lazy<FileTrayService> _files = L<FileTrayService>();
     static readonly Lazy<WindowsNotificationService> _winNotifs = L<WindowsNotificationService>();
@@ -42,11 +43,14 @@ public static class Svc
     static readonly Lazy<ClipboardService> _clipboard = L<ClipboardService>();
     static readonly Lazy<MixerService> _mixer = L<MixerService>();
     static readonly Lazy<SysStats> _stats = L<SysStats>();
+    static readonly Lazy<DiscordService> _discord = L<DiscordService>();
+    static readonly Lazy<VoiceLevels> _voices = L<VoiceLevels>();
 
     public static MediaService Media => _media.Value;
     public static BatteryService Battery => _battery.Value;
     public static AudioService Audio => _audio.Value;
     public static BrightnessService Brightness => _brightness.Value;
+    public static ScreenService Screens => _screens.Value;
     public static BluetoothService Bluetooth => _bluetooth.Value;
     public static FileTrayService Files => _files.Value;
     public static WindowsNotificationService WinNotifs => _winNotifs.Value;
@@ -59,6 +63,8 @@ public static class Svc
     public static CameraService Camera => _camera.Value;
     public static OrbService Orb => _orb.Value;
     public static OrbAi OrbAi => _orbAi.Value;
+    /// <summary>A fala em texto, pela internet e só com o aceite.</summary>
+    public static readonly OnlineEar OnlineEar = new();
     public static ContactsStore Contacts => _contacts.Value;
     /// <summary>O microfone está aberto por conta do Orb (sem criar o serviço só para perguntar).</summary>
     public static bool OrbListening => _orb.IsValueCreated && Orb.Requested;
@@ -72,6 +78,11 @@ public static class Svc
     public static ClipboardService Clipboard => _clipboard.Value;
     public static MixerService Mixer => _mixer.Value;
     public static SysStats Stats => _stats.Value;
+    public static DiscordService Discord => DiscordStandIn ?? _discord.Value;
+    /// <summary>Nos testes: a ligação com o Discord de mentira.</summary>
+    internal static DiscordService? DiscordStandIn;
+    /// <summary>O volume das vozes da chamada, lido do medidor do Windows.</summary>
+    public static VoiceLevels Voices => _voices.Value;
 
     static readonly object Gate = new();
     static DispatcherTimer? _secondaryT;
@@ -152,6 +163,7 @@ public static class Svc
             list.Add(("calendar", () => Calendar.Start(), 120));
             list.Add(("weather", () => Weather.Start(), 300));
             if (Settings.Current.IsOn("ai")) list.Add(("agents", () => Agents.Start(), 450));
+            list.Add(("discord", () => Discord.Start(), 500));     // só conversa com o Discord se a pessoa já conectou
             list.Add(("updates", () => Updates.Start(), 600));
             list.Add(("orb", () => Orb.Start(), 900));
         }
@@ -208,7 +220,7 @@ public static class Svc
         Volatile.Write(ref _secondaryState, 2);
         // Só para quem foi de fato construído: acessar Svc.Foo aqui criaria o serviço (com I/O e áudio)
         // apenas para chamar Stop() na saída.
-        foreach (var stop in new Action[] { Health.Stop, InboxCleanup.Stop, () => StopIfCreated(_winNotifs, () => WinNotifs.Stop()),
+        foreach (var stop in new Action[] { () => StopIfCreated(_screens, () => Screens.Stop()), Health.Stop, InboxCleanup.Stop, () => StopIfCreated(_winNotifs, () => WinNotifs.Stop()),
                      () => StopIfCreated(_tasks, () => Tasks.Stop()), () => StopIfCreated(_files, () => Files.Stop()),
                      () => StopIfCreated(_agents, () => Agents.Stop()), () => StopIfCreated(_spectrum, () => Spectrum.Stop()),
                      () => StopIfCreated(_ambience, () => Ambience.Shutdown()), () => StopIfCreated(_weather, () => Weather.Stop()),
@@ -217,7 +229,8 @@ public static class Svc
                      () => StopIfCreated(_media, () => Media.Stop()), () => StopIfCreated(_lyrics, () => Lyrics.Stop()),
                      () => StopIfCreated(_updates, () => Updates.Stop()), () => StopIfCreated(_mixer, () => Mixer.Stop()),
                      () => StopIfCreated(_audio, () => Audio.Stop()), () => StopIfCreated(_battery, () => Battery.Stop()),
-                     () => StopIfCreated(_stats, () => Stats.Dispose()),
+                     () => StopIfCreated(_stats, () => Stats.Dispose()), () => StopIfCreated(_orb, () => Orb.Detach()),
+                     () => StopIfCreated(_discord, () => Discord.Stop()), () => StopIfCreated(_voices, () => Voices.Stop()),
                      Eco.Stop })
             try { stop(); } catch (Exception e) { Log.Write(e); }
     }

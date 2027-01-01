@@ -36,6 +36,8 @@ if (-not $NoPublish) {
     if ($LASTEXITCODE -ne 0) { Fail "dotnet publish falhou" }
 }
 if (-not (Test-Path (Join-Path $layout "TzOrbity.exe"))) { Fail "msix\layout sem TzOrbity.exe" }
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "tools\verificar-publicacao.ps1")
+if ($LASTEXITCODE -ne 0) { Fail "a build tem coisas do ambiente de testes. Nada foi empacotado." }
 
 Add-Type -AssemblyName System.Drawing
 $assets = Join-Path $layout "Assets"

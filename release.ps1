@@ -13,8 +13,8 @@
     4. vpk upload github -> publica os arquivos do último empacotamento
 
   Requisitos: .NET SDK, tools\vpk.exe (dotnet tool install vpk --tool-path tools)
-  e autenticação no GitHub: variável de ambiente GH_TOKEN ou GITHUB_TOKEN
-  (token com permissão "Contents: read and write" no repositório).
+  e uma chave do GitHub com permissão "Contents: read and write" no repositório. Uma janela a pede, e ela vale só para esta
+  execução. Quem já a tem em GH_TOKEN ou GITHUB_TOKEN não vê a janela.
 #>
 
 [CmdletBinding()]
@@ -111,6 +111,33 @@ function Confirm-ReleaseSource {
 }
 $head = ""
 if (-not $NoUpload) { Confirm-ReleaseSource }
+
+# A chave do GitHub, pedida antes da build: uma errada aparece já, e não depois de minutos. Nunca vai para arquivo nem para a tela.
+function Read-Token {
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+    $f = New-Object System.Windows.Forms.Form -Property @{ Text = "TzOrbity: publicar a $Version"; ClientSize = "460,140"; FormBorderStyle = "FixedDialog"; MaximizeBox = $false; MinimizeBox = $false; StartPosition = "CenterScreen"; TopMost = $true; Font = (New-Object System.Drawing.Font "Segoe UI", 10) }
+    $l = New-Object System.Windows.Forms.Label -Property @{ Text = "Cole a chave de acesso do GitHub (Ctrl+V). Ela vale só agora e não é guardada."; Left = 16; Top = 12; Width = 428; Height = 40 }
+    $c = New-Object System.Windows.Forms.TextBox -Property @{ Name = "chave"; Left = 16; Top = 56; Width = 428; UseSystemPasswordChar = $true }
+    $b = New-Object System.Windows.Forms.Button -Property @{ Text = "Publicar"; Left = 334; Top = 94; Width = 110; Height = 32; DialogResult = "OK" }
+    $f.Controls.AddRange(@($l, $c, $b)); $f.AcceptButton = $b
+    $f.Add_Shown({ $f.Activate(); $c.Focus() })
+    try { if ($f.ShowDialog() -eq "OK") { $c.Text.Trim() } else { "" } } finally { $f.Dispose() }
+}
+function Confirm-Token($chave) {
+    try { $dono = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo" -Headers @{ Authorization = "Bearer $chave"; "User-Agent" = "TzOrbity-release" } }
+    catch { Fail "o GitHub nao aceitou essa chave. Nada foi publicado." }
+    if (-not $dono.permissions.push) { Fail "essa chave nao pode publicar em $Repo. Nada foi publicado." }
+}
+if (-not $NoUpload) {
+    $token = if ($env:GH_TOKEN) { $env:GH_TOKEN } elseif ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } else { Read-Token }
+    if (-not $token) { Fail "sem a chave do GitHub. Nada foi publicado." }
+    Confirm-Token $token
+}
+
+# Sem -Notes, o texto do Release vem de docs\novidades-<versão>.md.
+$arquivoNotas = Join-Path $PSScriptRoot "docs\novidades-$Version.md"
+if (-not $Notes -and (Test-Path -LiteralPath $arquivoNotas)) { $Notes = [System.IO.File]::ReadAllText($arquivoNotas, [System.Text.Encoding]::UTF8) }
 # ---------------------------------------------------------------- 1. versão no csproj
 Step "Atualizando a versão para $Version em TzOrbity.csproj"
 
@@ -168,6 +195,10 @@ if (($builtVersion -split '\+', 2)[0] -ne $Version) {
     Fail "Executavel em publish e '$builtVersion', esperado '$Version'. Empacotamento cancelado."
 }
 
+# Nada do ambiente de testes vai para quem usa o app (lista em tools\somente-teste.txt).
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "tools\verificar-publicacao.ps1")
+if ($LASTEXITCODE -ne 0) { Fail "a build tem coisas do ambiente de testes. Nada foi empacotado." }
+
 # ---------------------------------------------------------------- 2b. a build publicada passa no fixture
 # Empacotar uma build que reprova o fixture repete o problema de outro jeito: o pacote sai, o app atualiza
 # e a tela continua errada. O fixture do Início roda fora da tela e devolve código 1 quando algo muda.
@@ -224,32 +255,16 @@ $arquivos = @($assetsPack | ForEach-Object { $_.RelativeFileName })
 Write-Host ("gerados neste pack: " + ($arquivos -join ", "))
 
 # O selo diz ao app instalado que este pacote saiu daqui, mesmo que a conta do GitHub caia em outras mãos (docs/VELOPACK.md).
-$temSelo = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "Core\UpdateKeys.cs")) -match 'All = \{ "'
-if ($temSelo) {
-    Step "Assinando o pacote"
-    $assinar = @("assinar", $Version); if ($Chave) { $assinar += $Chave }
-    & dotnet run --project tools\selo -c Release -- @assinar
-    if ($LASTEXITCODE -ne 0) { Fail "o pacote nao foi assinado. Nada foi publicado." }
-}
-else { Write-Host "aviso: sem chave de assinatura; crie uma com tools\selo (docs/VELOPACK.md)" -ForegroundColor Yellow }
+Step "Assinando o pacote"
+$assinar = @("assinar", $Version); if ($Chave) { $assinar += $Chave }
+& dotnet run --project tools\selo -c Release -- @assinar
+if ($LASTEXITCODE -ne 0) { Fail "o pacote nao foi assinado. Nada foi publicado." }
 
 if ($NoUpload) { Write-Host "`nEmpacotado. Upload pulado (-NoUpload)." -ForegroundColor Yellow; exit 0 }
 
 # ---------------------------------------------------------------- 4. GitHub Release
 Step "Publicando o Release $tag em $Repo"
 $semRascunho = "Nada foi ao ar. Apague o rascunho $tag no GitHub, se houver, antes de rodar de novo."
-
-$token = if ($env:GH_TOKEN) {
-    $env:GH_TOKEN
-} elseif ($env:GITHUB_TOKEN) {
-    $env:GITHUB_TOKEN
-} else {
-    ""
-}
-
-if (-not $token) {
-    Fail "defina GH_TOKEN (ou GITHUB_TOKEN) com permissão de escrita em Contents."
-}
 
 # Pelo ambiente, e não na linha de comando, que qualquer programa do usuário e os registros de processos enxergam.
 $env:VPK_TOKEN = $token
@@ -290,14 +305,12 @@ try {
     if ($enviado.Count -ne 1) { Fail "o rascunho nao tem $pacote. $semRascunho" }
     if ($enviado[0].digest -and $enviado[0].digest -ne "sha256:$hash") { Fail "$pacote no GitHub e diferente do local. $semRascunho" }
 
-    if ($temSelo) {
-        foreach ($velho in @($rascunho.assets | Where-Object { $_.name -eq "selo.win.json" })) {
-            Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/assets/$($velho.id)" -Headers $headers -Method Delete | Out-Null
-        }
-        $selo = [System.IO.File]::ReadAllBytes((Join-Path $PSScriptRoot "releases\selo.win.json"))
-        Invoke-RestMethod -Uri "https://uploads.github.com/repos/$Repo/releases/$($rascunho.id)/assets?name=selo.win.json" -Method Post `
-            -Headers $headers -ContentType "application/json" -Body $selo | Out-Null
+    foreach ($velho in @($rascunho.assets | Where-Object { $_.name -eq "selo.win.json" })) {
+        Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/assets/$($velho.id)" -Headers $headers -Method Delete | Out-Null
     }
+    $selo = [System.IO.File]::ReadAllBytes((Join-Path $PSScriptRoot "releases\selo.win.json"))
+    Invoke-RestMethod -Uri "https://uploads.github.com/repos/$Repo/releases/$($rascunho.id)/assets?name=selo.win.json" -Method Post `
+        -Headers $headers -ContentType "application/json" -Body $selo | Out-Null
 
     $publicar = @{ draft = $false }
     if ($Notes) { $publicar.body = $Notes }

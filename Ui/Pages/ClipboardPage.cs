@@ -130,10 +130,10 @@ sealed class ClipboardPanel : Grid
         }
         else
         {
-            string txt = it.Kind == ClipKind.Text ? CompactWs(it.Text) : it.Preview;
+            string txt = it.Kind == ClipKind.Text ? CompactWs(it.Head) : it.Preview;
             var tb = K.T(txt, 11.5, K.Fg);
             tb.TextWrapping = TextWrapping.Wrap; tb.TextTrimming = TextTrimming.CharacterEllipsis; tb.MaxHeight = 48; tb.Margin = new Thickness(0, 6, 0, 0);
-            if (it.Kind == ClipKind.Text && LooksLikeCode(it.Text)) tb.FontFamily = K.Mono;
+            if (it.Kind == ClipKind.Text && LooksLikeCode(it.Head)) tb.FontFamily = K.Mono;
             body.Children.Add(tb);
         }
         grid.Children.Add(body);

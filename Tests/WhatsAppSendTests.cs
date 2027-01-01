@@ -18,7 +18,7 @@ static partial class Program
         try
         {
             (s.BannerEnabled, s.ManualDnd) = (true, true);
-            Check("a ilha diz por que não mostra o aviso", Hub.HoldReason().Contains("Não perturbar"), Hub.HoldReason());
+            Check("a ilha diz por que não mostra o aviso", Hub.HoldReason().Contains("Não Perturbe"), Hub.HoldReason());
             s.BannerEnabled = false;
             Check("avisos desligados também são ditos", Hub.HoldReason().Contains("Mostrar avisos na ilha"));
             Check("o relatório diz como estão os avisos", Diagnostics.Report().Contains("avisos: do Windows"));
@@ -43,6 +43,21 @@ static partial class Program
             Check("nova nota deixa o cursor no editor", System.Windows.Input.FocusManager.GetFocusedElement(w) is RichTextBox { IsVisible: true }, System.Windows.Input.FocusManager.GetFocusedElement(w)?.GetType().Name ?? "nada");
         }
         finally { page.Hidden(); w.Close(); Application.Current.ShutdownMode = shutdown; }
+    }
+
+    /// <summary>Um botão que pode atender o toque e responder com erro, como quando ele some da tela por causa do próprio toque.</summary>
+    sealed class TouchyButton : Button
+    {
+        internal static bool Fails;
+        protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer() => new Peer(this);
+        sealed class Peer(Button owner) : System.Windows.Automation.Peers.ButtonAutomationPeer(owner), System.Windows.Automation.Provider.IInvokeProvider
+        {
+            void System.Windows.Automation.Provider.IInvokeProvider.Invoke()
+            {
+                Owner.Dispatcher.InvokeAsync(() => ((Button)Owner).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)), DispatcherPriority.Input);
+                if (Fails) throw new ElementNotAvailableException();
+            }
+        }
     }
 
     /// <summary>O último passo do envio numa conversa de mentira: uma janela com o campo e o botão, lida pela mesma via do WhatsApp.</summary>
@@ -72,8 +87,8 @@ static partial class Program
         if (Application.Current == null) _ = new Application();
         var shutdown = Application.Current!.ShutdownMode;
         Application.Current.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-        var limits = (WhatsAppSearch.SendLimit, WhatsAppSearch.Again, WhatsAppSearch.Settle, WhatsAppSearch.Uncover, WhatsAppSearch.AwakeReads);
-        (WhatsAppSearch.SendLimit, WhatsAppSearch.Again, WhatsAppSearch.Settle, WhatsAppSearch.Uncover, WhatsAppSearch.AwakeReads) = (2500, 400, 300, 900, 3);
+        var limits = (WhatsAppSearch.SendLimit, WhatsAppSearch.Again, WhatsAppSearch.Settle, WhatsAppSearch.Uncover);
+        (WhatsAppSearch.SendLimit, WhatsAppSearch.Again, WhatsAppSearch.Settle, WhatsAppSearch.Uncover) = (5000, 400, 300, 900);
         try
         {
             // act recebe o campo, o botão e quantas vezes ele foi apertado; ready roda quando a conversa abre.
@@ -83,7 +98,7 @@ static partial class Program
                 AutomationProperties.SetName(box, label);
                 var plus = new Button { Content = "+", Width = 30 };
                 AutomationProperties.SetName(plus, "Anexar");
-                var go = new Button { Content = ">", Width = 30 };
+                var go = new TouchyButton { Content = ">", Width = 30 };
                 AutomationProperties.SetName(go, button);
                 var bar = new StackPanel { Orientation = Orientation.Horizontal };
                 bar.Children.Add(plus); bar.Children.Add(box); bar.Children.Add(go);
@@ -137,6 +152,23 @@ static partial class Program
             Check("WhatsApp travado depois do toque não recebe outro", r is (WhatsAppSearch.Handed.Sent, 1, _), r.ToString());
             r = Run(Mine, "Yuri", "Enviar", (_, _, _) => { });
             Check("sem resposta, mostra a conversa e diz que falta enviar", r is (WhatsAppSearch.Handed.Waiting, 3, 1), r.ToString());
+            // O toque chega, a mensagem vai, e o Windows ainda assim responde que o botão não existe mais.
+            TouchyButton.Fails = true;
+            r = Run(Mine, "Yuri", "Enviar", (_, _, _) => { });
+            Check("toque com erro do Windows conta como toque: nunca passam de três", r is (WhatsAppSearch.Handed.Waiting, 3, 1), r.ToString());
+            r = Run(Mine, "Yuri", "Enviar", (box, _, _) => After(250, box.Clear));
+            TouchyButton.Fails = false;
+            Check("toque com erro que enviou não é repetido, e o resultado é a dúvida", r is (WhatsAppSearch.Handed.Lost, 1, _), r.ToString());
+            // Travada até depois do prazo, ela ainda pode enviar: pedir para a pessoa apertar Enviar mandaria duas vezes.
+            WhatsAppSearch.SendLimit = 1000;
+            r = Run(Mine, "Yuri", "Enviar", (box, _, _) => After(100, () => { Thread.Sleep(2500); box.Clear(); }));
+            WhatsAppSearch.SendLimit = 5000;
+            Check("travada além do prazo, não diz que falta apertar Enviar", r.End != WhatsAppSearch.Handed.Waiting && r.Clicks == 1, r.ToString());
+            // O prazo acaba durante o toque: a mensagem foi, e a ilha não pode dizer que não.
+            WhatsAppSearch.SendLimit = 1;
+            r = Run(Mine, "Yuri", "Enviar", (box, _, _) => box.Clear());
+            WhatsAppSearch.SendLimit = 5000;
+            Check("prazo que acaba no toque ainda confere se foi", r is (WhatsAppSearch.Handed.Sent, 1, _), r.ToString());
             r = Run(Mine, "Yuri", "Senden", (box, _, _) => box.Clear());
             Check("noutro idioma, vale o último botão da barra", r is (WhatsAppSearch.Handed.Sent, 1, _), r.ToString());
             r = Run(Mine, "Yuri", "Enviar", (box, _, _) => box.Clear(), (box, _) => box.Text = "outro texto");
@@ -148,7 +180,7 @@ static partial class Program
         }
         finally
         {
-            (WhatsAppSearch.SendLimit, WhatsAppSearch.Again, WhatsAppSearch.Settle, WhatsAppSearch.Uncover, WhatsAppSearch.AwakeReads) = limits;
+            (WhatsAppSearch.SendLimit, WhatsAppSearch.Again, WhatsAppSearch.Settle, WhatsAppSearch.Uncover) = limits;
             Application.Current.ShutdownMode = shutdown;
         }
 
@@ -159,9 +191,12 @@ static partial class Program
             WhatsApp.Installed = () => true;
             WhatsApp.Launch = opened.Add;
             WhatsApp.Search = (_, _, _, _, _) => Task.FromResult(new WhatsAppFound(WhatsAppPick.None, Array.Empty<string>()));
-            WhatsApp.ToNumber = (_, open, _) => { open(); return Task.FromResult(true); };
+            WhatsApp.ToNumber = (_, open, _) => { open(); return Task.FromResult(WhatsAppPick.Sent); };
             var (found, title, _) = WhatsApp.SendAsync("+55 11 91234-5678", "Oi", null, default).GetAwaiter().GetResult();
             Check("pelo número a mensagem é enviada, e não só escrita", found.Pick == WhatsAppPick.Sent && opened.Count == 1 && title.StartsWith("Mensagem enviada"), title);
+            WhatsApp.ToNumber = (_, _, _) => Task.FromResult(WhatsAppPick.Unsure);
+            (found, title, string doubt) = WhatsApp.SendAsync("+55 11 91234-5678", "Oi", null, default).GetAwaiter().GetResult();
+            Check("pelo número, sem saber se foi, manda conferir e não apertar Enviar", found.Pick == WhatsAppPick.Unsure && doubt.StartsWith("Confira") && !doubt.Contains("apertar"), title + " " + doubt);
             WhatsApp.Search = (_, _, _, _, _) => Task.FromResult(new WhatsAppFound(WhatsAppPick.Opened, new[] { "Yuri" }, "Yuri"));
             (found, title, string said) = WhatsApp.SendAsync("Yuri", "Oi", null, default).GetAwaiter().GetResult();
             Check("se não foi, diz que falta apertar Enviar", title == "Conversa com Yuri aberta" && said.Contains("falta você apertar Enviar"), title + " " + said);

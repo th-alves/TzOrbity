@@ -25,6 +25,11 @@ static partial class Program
         Svc.Camera.FixtureFrame(Shot.SyntheticFrame(64, 48));
         new MirrorPage().Sleep();
         Check("com o PC bloqueado o Espelho desliga a câmera", !Svc.Camera.Requested);
+        Svc.Camera.FixtureFrame(Shot.SyntheticFrame(64, 48));
+        Svc.Camera.LoseAsync(0xC00D3EA2).Wait(5000);
+        Check("câmera tirada do cabo: a imagem sai da tela, e o motivo é dito", !Svc.Camera.Requested && !Svc.Camera.IsOn && Svc.Camera.Frame == null && Svc.Camera.Problem?.Contains("cabo") == true);
+        Svc.Camera.LoseAsync(0xC00D3EA3).Wait(5000);
+        Check("o aviso que chega depois de desligada não muda nada", Svc.Camera.Problem?.Contains("cabo") == true);
         Svc.Camera.FixtureFrame(null);
 
         var s = Settings.Current;
@@ -81,7 +86,9 @@ static partial class Program
             Said("o jogo começa às nove"); web.Says(OrbBrain.NotMine); Speak(true);
             Check("fala ouvida sem o chamado não vira o texto da mensagem", sent.Count == 0 && orb.Pending is { Who: "Bia" }, string.Join(",", sent));
             Said("chego já"); Speak();
-            Check("a resposta dada à pergunta vira", sent is [("Bia", var said)] && said.Equals("chego já", StringComparison.OrdinalIgnoreCase), string.Join(",", sent));
+            Check("a resposta dada à pergunta vira, e é mostrada antes de sair", sent.Count == 0 && orb.Pending is { Confirm: true, Who: "Bia" }, $"{orb.Pending}");
+            Said("pode enviar"); Speak();
+            Check("com o sim, ela sai", sent is [("Bia", var said)] && said.Equals("chego já", StringComparison.OrdinalIgnoreCase), string.Join(",", sent));
             orb.Rest(); sent.Clear(); web.Replies.Clear();
 
             foreach (bool byAi in new[] { false, true })
@@ -89,11 +96,11 @@ static partial class Program
                 result = new(WhatsAppPick.Several, new[] { "Caio Lima", "Caio Prado" });
                 if (byAi) { Said("avisa o Caio que cheguei"); web.Calls(("mensagem", "{\"para\":\"Caio\",\"texto\":\"Cheguei\"}")); }
                 else Said("manda um oi pro Caio");
-                Speak();
+                Speak(); Said("sim"); Speak();
                 Check($"\"qual Caio?\" por voz ouve a resposta direta{(byAi ? ", também quando foi a IA que mandou" : "")}", orb is { Attentive: true, Brief: false, Pending.Options.Count: 2 });
                 sent.Clear();
                 result = new(WhatsAppPick.Sent, Array.Empty<string>(), "Caio Prado");
-                Said("Caio Prado"); Speak();
+                Said("Caio Prado"); Speak(); Said("sim"); Speak();
                 Check("e o nome dito escolhe", sent is [("Caio Prado", _)], string.Join(",", sent));
                 orb.Rest(); sent.Clear(); web.Replies.Clear();
             }

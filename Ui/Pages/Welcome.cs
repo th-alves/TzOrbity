@@ -5,14 +5,14 @@ namespace TzOrbity;
 
 /// <summary>
 /// A primeira abertura, no lugar dos widgets do Início: como a ilha abre, quais seções ficam, como falar com o Orb e, por
-/// fim, a pergunta sobre a internet (<see cref="OnlineAsk"/>), que é a única resposta obrigatória. Dá para rever em
-/// Configurações, Geral; nesse caso a pergunta não volta.
+/// fim, as perguntas que precisam de resposta: quem avisa (<see cref="AlertsAsk"/>) e a internet (<see cref="OnlineAsk"/>). Quem já
+/// usava o app vê só a pergunta que falta. Dá para rever em Configurações, Geral; o que já foi respondido não volta.
 /// </summary>
 public sealed class Welcome : Grid
 {
     /// <summary>A pessoa pediu para rever, mesmo já tendo respondido.</summary>
     internal static bool Replay { get; private set; }
-    internal static bool Pending => Settings.OnlinePending || Replay;
+    internal static bool Pending => Settings.OnlinePending || Settings.AlertsPending || Replay;
     /// <summary>Passo em que começa; as ferramentas fotografam cada um (--welcome N).</summary>
     internal static int First;
 
@@ -24,9 +24,9 @@ public sealed class Welcome : Grid
     int _at = -1;
     OrbSphere? _orb;
 
-    internal string Step => _steps[_at];
+    internal string Step => _step;
 
-    /// <param name="done">Rever acabou (na primeira vez, quem encerra é a resposta sobre a internet).</param>
+    /// <param name="done">Rever acabou (na primeira vez, quem encerra é a última resposta).</param>
     public Welcome(Action done)
     {
         _done = done;
@@ -41,27 +41,43 @@ public sealed class Welcome : Grid
     void Plan()
     {
         _steps.Clear();
-        _steps.Add("abrir");
-        _steps.Add("secoes");
-        if (Settings.Current.IsOn("orb")) _steps.Add("orb");
+        if (Settings.OnlinePending || Replay)
+        {
+            _steps.Add("abrir");
+            _steps.Add("secoes");
+            if (Settings.Current.IsOn("orb")) _steps.Add("orb");
+        }
+        if (Settings.AlertsPending) _steps.Add("avisos");
         if (Settings.OnlinePending) _steps.Add("internet");
     }
+
+    // A lista muda no meio (uma pergunta respondida sai dela): o lugar de cada passo vem do nome, não da posição.
+    static readonly string[] Order = { "abrir", "secoes", "orb", "avisos", "internet" };
+    static int Rank(string step) => Array.IndexOf(Order, step);
+    string _step = "";
 
     internal void Next()
     {
         Plan();
-        if (_at + 1 < _steps.Count) { Go(_at + 1); return; }
+        int next = _steps.FindIndex(s => Rank(s) > Rank(_step));
+        if (next >= 0) { Go(next); return; }
         Replay = false;
         _done();
     }
 
-    internal void Back() { if (_at > 0) Go(_at - 1); }
+    internal void Back()
+    {
+        Plan();
+        int back = _steps.FindLastIndex(s => Rank(s) < Rank(_step));
+        if (back >= 0) Go(back);
+    }
 
-    /// <summary>Pular leva direto à pergunta, que precisa de resposta; ao rever, encerra.</summary>
+    /// <summary>Pular leva à primeira pergunta que falta, que precisa de resposta; sem nenhuma, encerra.</summary>
     internal void Skip()
     {
         Plan();
-        if (Settings.OnlinePending) { Go(_steps.Count - 1); return; }
+        int ask = _steps.FindIndex(s => s is "avisos" or "internet");
+        if (ask >= 0) { Go(ask); return; }
         Replay = false;
         _done();
     }
@@ -69,12 +85,14 @@ public sealed class Welcome : Grid
     void Go(int step)
     {
         _at = step;
+        _step = _steps[step];
         _orb?.Rest();
         _orb = null;
         _stage.Children.Clear();
-        if (Step == "internet")
+        if (Step is "avisos" or "internet")
         {
-            var ask = new OnlineAsk { Margin = new Thickness(0, 2, 0, 2) };
+            Ask ask = Step == "avisos" ? new AlertsAsk(Next) : new OnlineAsk(Next);
+            ask.Margin = new Thickness(0, 2, 0, 2);
             _stage.Children.Add(ask);
             Enter(ask.Children.OfType<FrameworkElement>());
             return;
@@ -92,9 +110,10 @@ public sealed class Welcome : Grid
 
     static bool Moves => Settings.Current.Animate && !SystemMotion.Snap && IslandWindow.Instance?.RenderOnly != true;
 
-    static void Enter(IEnumerable<FrameworkElement> parts)
+    // Montado ainda fora da tela, o conteúdo ficaria transparente à espera de uma animação que ninguém vê.
+    void Enter(IEnumerable<FrameworkElement> parts)
     {
-        if (Moves) Motion.RevealAll(parts, 0, Tz.Delays.Stagger, 10, 0.985);
+        if (Moves && IsVisible) Motion.RevealAll(parts, 0, Tz.Delays.Stagger, 10, 0.985);
     }
 
     static TextBlock Wrap(string text, double size, Brush ink)

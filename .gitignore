@@ -55,3 +55,11 @@ tmp/
 AGENTS.md
 CLAUDE.md
 .claude/
+
+# Só deste PC: as skins do Orb (sem data para o público) e sobras de testes dos agentes
+Assets/Skins/
+teste*.txt
+opencode.jsonc
+
+# Modelo de fala do Orb, em teste (90 MB; ver docs/DISTRIBUICAO.md)
+Modelos/

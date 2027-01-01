@@ -17,8 +17,11 @@ public sealed class ClipItem
     {
         ClipKind.Image => "Imagem",
         ClipKind.Files => string.Join(", ", Text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(p => System.IO.Path.GetFileName(p.TrimEnd('\\', '/')))),
-        _ => Text
+        _ => Head
     };
+
+    /// <summary>O começo do texto: um cartão mostra poucas linhas, e a cópia pode ter um milhão de letras.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public string Head => Text.Length > 2000 ? Text[..2000] : Text;
 }
 
 /// <summary>
@@ -28,7 +31,9 @@ public sealed class ClipItem
 /// </summary>
 public sealed class ClipboardService
 {
-    const int MaxText = 50_000, MaxImages = 8, MaxPinned = 30;
+    // Um texto acima do teto não entra: cortado, ele voltaria incompleto para quem o colasse. O segundo teto é da soma dos recentes.
+    internal const int MaxText = 1_000_000, MaxLoose = 5_000_000;
+    const int MaxImages = 8, MaxPinned = 30;
     readonly JsonStore<List<ClipItem>> _store = new("clipboard");
     public ObservableCollection<ClipItem> Items { get; } = new();
     public event Action? Changed;
@@ -57,12 +62,15 @@ public sealed class ClipboardService
         }
         catch (Exception e) { _vaultUnreadable = true; Log.Write(e); return; }
 
+        bool gone = false;
         foreach (var it in pinned)
         {
             if (it.Kind == ClipKind.Image)
             {
                 if (!Guid.TryParseExact(it.Id, "N", out _)) { _vaultUnreadable = true; continue; }
                 it.ImagePath = Path.Combine(ClipDir, it.Id + ".png");
+                // A imagem apagada não volta: trancar o cofre por ela impediria fixar e desafixar para sempre.
+                if (!File.Exists(it.ImagePath)) { Log.Write("fixada sem a imagem no disco: " + it.Id); gone = true; continue; }
                 it.Image = LoadPng(it.ImagePath);
                 if (it.Image == null) { _vaultUnreadable = true; continue; }
             }
@@ -70,7 +78,7 @@ public sealed class ClipboardService
             it.Pinned = true;
             Items.Add(it);
         }
-        if (!_vaultUnreadable && !File.Exists(VaultPath) && Items.Count > 0) Persist();
+        if (!_vaultUnreadable && (gone || !File.Exists(VaultPath) && Items.Count > 0)) Persist();      // o que sumiu sai também do cofre: ele travava a cópia do dia
         if (!_vaultUnreadable && File.Exists(VaultPath) && !Settings.Ephemeral)
         {
             RetryOrphanCleanup();
@@ -185,8 +193,7 @@ public sealed class ClipboardService
         if (Clipboard.ContainsText())
         {
             var t = Clipboard.GetText();
-            if (string.IsNullOrWhiteSpace(t)) return null;
-            if (t.Length > MaxText) t = t[..MaxText];
+            if (string.IsNullOrWhiteSpace(t) || t.Length > MaxText) return null;
             return new ClipItem { Kind = ClipKind.Text, Text = t };
         }
         if (Clipboard.ContainsImage())
@@ -220,16 +227,23 @@ public sealed class ClipboardService
     static bool Same(ClipItem a, ClipItem b) =>
         a.Kind == b.Kind && (a.Kind == ClipKind.Image ? a.Text == b.Text && SameImage(a.Image, b.Image) : a.Text == b.Text);
 
-    static bool SameImage(BitmapSource? a, BitmapSource? b)
+    internal static bool SameImage(BitmapSource? a, BitmapSource? b)
     {
         if (a == null || b == null || a.PixelWidth != b.PixelWidth || a.PixelHeight != b.PixelHeight) return false;
         try
-        {   // compara uma amostra de pixels (barato e suficiente para evitar duplicatas)
-            int w = Math.Min(8, a.PixelWidth), h = Math.Min(8, a.PixelHeight);
-            var ra = new byte[w * h * 4]; var rb = new byte[w * h * 4];
+        {   // a imagem inteira, em faixas: duas capturas da tela costumam ter o canto igual e o meio diferente
+            const int band = 32;
+            int w = a.PixelWidth, h = a.PixelHeight, stride = w * 4;
+            var ra = new byte[stride * Math.Min(band, h)]; var rb = new byte[ra.Length];
             var fa = new FormatConvertedBitmap(a, PixelFormats.Bgra32, null, 0); var fb = new FormatConvertedBitmap(b, PixelFormats.Bgra32, null, 0);
-            fa.CopyPixels(new Int32Rect(0, 0, w, h), ra, w * 4, 0); fb.CopyPixels(new Int32Rect(0, 0, w, h), rb, w * 4, 0);
-            return ra.AsSpan().SequenceEqual(rb);
+            for (int y = 0; y < h; y += band)
+            {
+                var part = new Int32Rect(0, y, w, Math.Min(band, h - y));
+                fa.CopyPixels(part, ra, stride, 0); fb.CopyPixels(part, rb, stride, 0);
+                int length = stride * part.Height;
+                if (!ra.AsSpan(0, length).SequenceEqual(rb.AsSpan(0, length))) return false;
+            }
+            return true;
         }
         catch { return false; }
     }
@@ -252,11 +266,13 @@ public sealed class ClipboardService
 
     int FirstUnpinned() { int i = 0; while (i < Items.Count && Items[i].Pinned) i++; return i; }
 
-    void Trim()
+    internal void Trim()
     {
         int max = Math.Clamp(Settings.Current.ClipboardMax, 5, 200);
         var loose = Items.Where(x => !x.Pinned).ToList();
         foreach (var x in loose.Skip(max)) Items.Remove(x);
+        long letters = 0;
+        foreach (var x in loose.Take(max)) if ((letters += x.Text.Length) > MaxLoose) Items.Remove(x);
         foreach (var x in Items.Where(x => !x.Pinned && x.Kind == ClipKind.Image).Skip(MaxImages).ToList()) Items.Remove(x);
     }
 
@@ -268,7 +284,11 @@ public sealed class ClipboardService
             if (Application.Current != null) Hub.Notify("Área de transferência", "Cofre indisponível", "Reabra o TzOrbity para tentar ler os itens fixados.");
             return;
         }
-        if (!it.Pinned && Items.Count(x => x.Pinned) >= MaxPinned) return;
+        if (!it.Pinned && Items.Count(x => x.Pinned) >= MaxPinned)
+        {
+            if (Application.Current != null) Hub.Notify("Área de transferência", $"Já há {MaxPinned} itens fixados", "Desafixe um deles para fixar outro.");
+            return;
+        }
         it.Pinned = !it.Pinned;
         Items.Remove(it);
         if (it.Pinned) Items.Insert(0, it); else Items.Insert(FirstUnpinned(), it);

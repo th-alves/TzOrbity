@@ -38,7 +38,7 @@ public sealed class AmbienceService
     public int FadeMinutes
     {
         get => S.AmbienceFadeMinutes;
-        set { S.AmbienceFadeMinutes = value; Settings.Save(); Rearm(); SyncTimer(); Changed?.Invoke(); }
+        set { S.AmbienceFadeMinutes = value; Settings.Save(); if (_fading) CancelFade(); Rearm(); SyncTimer(); Changed?.Invoke(); }
     }
 
     /// <summary>Segundos que faltam para o fade-out, ou null se não houver timer armado.</summary>
@@ -54,7 +54,8 @@ public sealed class AmbienceService
         if (_on.Remove(id)) { _mix.Layer(id).Target = 0; }
         else
         {
-            if (_fading) CancelFade();
+            // Já estava sumindo: ligar um som é querer continuar, e a contagem recomeça.
+            if (_fading) { CancelFade(); _fadeAt = null; }
             _on.Add(id); _mix.Layer(id).Target = (float)Level(id);
             EnsureOutput();
         }
@@ -74,7 +75,7 @@ public sealed class AmbienceService
     public void StopAll()
     {
         foreach (var id in _on.ToList()) _mix.Layer(id).Target = 0;
-        _on.Clear(); _fadeAt = null; CancelFade();
+        _on.Clear(); _fadeAt = null;       // se estava sumindo, continua: voltar o volume agora daria um soluço no fim
         SyncTimer();
         Changed?.Invoke();
     }
@@ -88,11 +89,13 @@ public sealed class AmbienceService
 
     void EnsureOutput()
     {
+        if (_fixture) return;
         _mix.Master = (float)Volume;
         if (_out == null)
         {
             try
             {
+                if (!_fading) _mix.Rewind();
                 _out = new WaveOutEvent { DesiredLatency = 140, NumberOfBuffers = 3 };
                 _out.PlaybackStopped += OnStopped;
                 _out.Init(new NAudio.Wave.SampleProviders.SampleToWaveProvider16(_mix));
@@ -120,11 +123,14 @@ public sealed class AmbienceService
 
     void SyncTimer() => _t.IsEnabled = NeedsTick(_fadeAt, _fading, _on.Count, _out != null);
 
-    void Tick()
+    internal DateTime? FadeAt { get => _fadeAt; set => _fadeAt = value; }
+    internal bool Fading => _fading;
+
+    internal void Tick()
     {
         if (_on.Count > 0 && _out == null && !_fixture) { EnsureOutput(); SyncTimer(); }
         if (_fadeAt != null && !_fading && DateTime.Now >= _fadeAt) { _fading = true; _mix.FadeTarget = 0f; }
-        if (_fading && _mix.FadeDone) { StopAll(); }
+        if (_fading && _on.Count > 0 && _mix.FadeDone) StopAll();
         // nada tocando e tudo já silenciou (fade das camadas terminou): fecha o dispositivo de saída
         if (_on.Count == 0 && !_mix.AnyAudible)
         {

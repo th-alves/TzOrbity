@@ -129,21 +129,29 @@ uma mais nova resolve, sem perda, porque os arquivos continuam na pasta de dados
 
 ## 7. Chave de assinatura das atualizações (selo)
 
-Sem ela, quem tomasse a conta do GitHub entregaria um programa qualquer a todos os usuários. Criar uma vez só:
+Sem ela, quem tomasse a conta do GitHub entregaria um programa qualquer a todos os usuários. Só vale para o canal do GitHub: na Microsoft
+Store quem assina é a própria Store.
 
-    dotnet run --project tools/selo -- nova-chave E:\
+São duas chaves. A do dia a dia fica na conta do Windows de quem publica ("TzOrbity - atualizacoes 2"), que só a usa para assinar e não a
+exporta. A **reserva** é um arquivo `.pem` cifrado com senha. As partes públicas ficam em `Core/UpdateKeys.cs`. O `release.ps1` assina sozinho
+e se recusa a publicar sem selo; sem as chaves públicas novas, `tools/verificar-publicacao.ps1` não deixa nem montar.
 
-São duas chaves. A do dia a dia fica nesta conta do Windows, que só a usa para assinar e não a exporta. A **reserva** vai para a pasta
-indicada (de preferência um pendrive), com a senha pedida na hora. O comando escreve as chaves públicas em `Core/UpdateKeys.cs`; faça o
-commit desse arquivo. Daí em diante o `release.ps1` assina sozinho e se recusa a publicar sem selo.
-
-- Logo depois, sele também a versão que já está no ar: `dotnet run --project tools/selo -- assinar X.Y.Z` e anexe `releases\selo.win.json` ao
-  Release dela. Sem isso, retirar a primeira versão selada não traz ninguém de volta (seção 6b).
-- **Guarde a reserva fora deste PC e a senha em outro lugar.** Formatou o PC? Publique com ela: `release.ps1 ... -Chave E:\tzorbity-chave-reserva.pem`.
-  Sem as duas, quem já tem o app nunca mais atualiza sozinho.
-- Vale a partir da versão **seguinte** à que levar as chaves: é a instalada que confere a nova.
-- Não troque as chaves de `UpdateKeys.cs`: as instalações existentes só aceitam as que já têm dentro.
+- **Guarde a reserva em dois lugares fora deste PC e a senha num gerenciador de senhas.** Formatou o PC? Publique com ela:
+  `release.ps1 ... -Chave E:\tzorbity-chave-reserva-2027.pem`. Sem as duas, quem já tem o app nunca mais atualiza sozinho.
+- **Conferir a reserva sem publicar nada:** `dotnet run --project tools/selo -c Release -- conferir`. Uma janela pede o arquivo, outra a
+  senha (dá para colar), e ele responde NOVA, ANTIGA ou DIFERENTE; não mostra a chave nem grava arquivo.
+- **A chave nunca entra na pasta do projeto.** O `.gitignore` recusa `*.pem`, mas uma cópia da pasta ou um zip a levaria junto.
+- Não troque as chaves de `UpdateKeys.Current`: as instalações existentes só aceitam as que já têm dentro.
 - O app recusa uma versão sem selo e diz isso em Configurações → Atualizações. Um Release publicado à mão precisa do `selo.win.json`.
+
+### A troca de chaves da 4.17.0
+
+A primeira chave, de 25/12/2026, não está mais disponível. A 4.17.0 em diante usa outra, e a antiga (`UpdateKeys.Old`) vale só para versões até a
+4.16.0, nunca para uma nova.
+
+- Quem tem da 4.13.0 à 4.16.0 recusa a 4.17.0 e precisa baixar o instalador uma vez. Os dados continuam. Até a 4.12.1 o selo não era exigido.
+- Quem volta da 4.17.0 para uma dessas versões também só sai dela pelo instalador; a ilha avisa antes.
+- **Não retire o Release da 4.17.0:** os apps voltariam sozinhos para a 4.16.0 e ficariam presos nela. Com um erro grave, publique uma versão maior.
 
 ## Pendências conhecidas
 - As tags remotas acompanham o `<Version>` do `TzOrbity.csproj` (hoje `4.14.0`). Um clone local pode ficar para trás porque `release.ps1` cria a tag só no GitHub; rode `git fetch --tags` para alinhar (não criar tag à mão).
@@ -152,5 +160,7 @@ commit desse arquivo. Daí em diante o `release.ps1` assina sozinho e se recusa 
 
 ## Desinstalar
 Configurações do Windows > Aplicativos > TzOrbity (o Velopack remove a instalação; `%AppData%\TzOrbity`
-com suas configurações permanece — apague à mão se quiser). Quem usava o app com um nome anterior tem também a cópia
+com suas configurações permanece — apague à mão se quiser). Antes de sair, `Core/Uninstall.cs` desfaz o que o app mudou
+fora da pasta dele, só para esta instalação: hooks dos agentes, plugin do OpenCode, início com o Windows, balões e sons dos
+outros aplicativos e o mudo do Não Perturbe. Quem usava o app com um nome anterior tem também a cópia
 antiga em `%AppData%`: para não deixar nada, apague todas; se só a nova for apagada, a antiga é copiada de novo.

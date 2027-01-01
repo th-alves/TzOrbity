@@ -124,7 +124,7 @@ internal sealed class PasswordWindow : Window
             else Close();
         };
         MouseLeftButtonDown += (_, e) => { if (e.ButtonState == MouseButtonState.Pressed) DragMove(); };
-        SourceInitialized += (_, _) => Dress();
+        SourceInitialized += (_, _) => Dress(this, _frame);
         Loaded += (_, _) => First.Focus();
         // A senha não fica nos campos depois que a janela some.
         Closed += (_, _) => { First.Clear(); Second?.Clear(); };
@@ -174,16 +174,16 @@ internal sealed class PasswordWindow : Window
     }
 
     /// <summary>Canto, borda e tema escuro do sistema, como nos Ajustes.</summary>
-    void Dress()
+    internal static void Dress(Window window, Border frame)
     {
         try
         {
-            var hwnd = new WindowInteropHelper(this).Handle;
+            var hwnd = new WindowInteropHelper(window).Handle;
             int on = 1, none = unchecked((int)0xFFFFFFFE), round = 2;
             Native.DwmSetWindowAttribute(hwnd, 20, ref on, 4);
             Native.DwmSetWindowAttribute(hwnd, 34, ref none, 4);
             // O Windows 10 recusa o canto redondo e deixa a janela reta: a moldura acompanha.
-            _frame.CornerRadius = new CornerRadius(Native.DwmSetWindowAttribute(hwnd, 33, ref round, 4) == 0 ? Corner : 0);
+            frame.CornerRadius = new CornerRadius(Native.DwmSetWindowAttribute(hwnd, 33, ref round, 4) == 0 ? Corner : 0);
         }
         catch (Exception e) { Log.Write(e); }
     }

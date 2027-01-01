@@ -151,7 +151,6 @@ public static class K
     public static SolidColorBrush Hex(string hex) => Mk(hex);
 
     public static readonly LinearGradientBrush AccentGradient = new(Accent.Color, AccentDeep.Color, 0);
-    public static LinearGradientBrush VioletGradient => new(Color.FromRgb(0xD0, 0x8C, 0xFF), Color.FromRgb(0xA8, 0x55, 0xF7), 0);
 
     const string Ns = "xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"";
 
@@ -175,7 +174,7 @@ public static class K
           <Grid>
             <Border x:Name="feedback" IsHitTestVisible="False" CornerRadius="{TemplateBinding Tag}" Background="{{feedback}}" Opacity="0"/>
             <Border Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
             </Border>
           </Grid>
         </Border>
@@ -508,12 +507,6 @@ public static class K
         return head;
     }
 
-    public static Border CardBox(UIElement? child = null, double radius = Radius, Thickness? pad = null) => new()
-    {
-        Background = Surface, CornerRadius = new CornerRadius(Math.Max(radius, 12)), Padding = pad ?? CardPad, Child = child,
-        BorderBrush = CardStroke, BorderThickness = new Thickness(1)
-    };
-
     public static GridLength GL(string s) =>
         s == "auto" ? GridLength.Auto
         : s.EndsWith('*') ? new GridLength(s.Length == 1 ? 1 : double.Parse(s[..^1], CultureInfo.InvariantCulture), GridUnitType.Star)
@@ -693,7 +686,8 @@ public sealed class PillSlider : FrameworkElement, IFrameSink
 {
     /// <summary>Passo das setas; `Jump` é o passo com Shift e o de PageUp/PageDown.</summary>
     const double Jump = 0.10;
-    public double KeyStep { get; init; } = 0.02;
+    public double KeyStep { get; set; } = 0.02;
+    public double JumpStep { get; set; } = Jump;
 
     double _v;
     bool _drag;
@@ -705,7 +699,9 @@ public sealed class PillSlider : FrameworkElement, IFrameSink
         get => _ro;
         set
         {
+            if (_ro == value) return;
             _ro = value;
+            if (value) CancelDrag();
             Focusable = !value;
             KeyboardNavigation.SetIsTabStop(this, !value);
             Cursor = value ? Cursors.Arrow : Cursors.Hand;
@@ -713,10 +709,19 @@ public sealed class PillSlider : FrameworkElement, IFrameSink
         }
     }
     public event Action<double>? Changed;
+    /// <summary>
+    /// Barra de tempo: enquanto arrasta só mostra para onde vai (`Changed`); ao soltar, ou a cada tecla, `Committed` manda ir.
+    /// Largar por outro motivo (a faixa trocou, a ilha fechou) não manda nada: `Cancelled`.
+    /// </summary>
+    public bool Scrub { get; init; }
+    public event Action<double>? Committed;
+    public event Action? Cancelled;
+    public bool Dragging => _drag;
+    bool Wavy => _snake && (_ro || Scrub);
     Brush _fill = K.AccentGradient;
     public Brush Fill { get => _fill; set { _fill = value; InvalidateVisual(); } }
     bool _showThumb;
-    public bool ShowThumb { get => _showThumb; set { _showThumb = value; InvalidateVisual(); } }
+    public bool ShowThumb { get => _showThumb; set { if (_showThumb == value) return; _showThumb = value; InvalidateVisual(); } }
     /// <summary>Espessura do trilho (6 por padrão; as Configurações pedem o trilho fino da referência).</summary>
     public double TrackHeight
     {
@@ -793,7 +798,7 @@ public sealed class PillSlider : FrameworkElement, IFrameSink
 
     void SyncFlow()
     {
-        bool active = _snake && _ro && _flowing && IsLoaded && IsVisible
+        bool active = Wavy && _flowing && IsLoaded && IsVisible
             && WaveAmplitude(_v, ActualWidth, ActualHeight, TrackHeight) > 0
             && Settings.Current.Animations && !SystemMotion.Snap && IslandWindow.Instance?.RenderOnly != true;
         if (active != _attached)
@@ -864,15 +869,17 @@ public sealed class PillSlider : FrameworkElement, IFrameSink
     protected override void OnRender(DrawingContext dc)
     {
         double w = ActualWidth, h = Math.Clamp(TrackHeight, 1, 20), y = (ActualHeight - h) / 2, r = Math.Max(1, ThumbRadius);
-        double trackStart = _snake && _ro ? _v * w : 0;
+        // O trilho tem 3 ou 4 de altura: sem esta área, só um clique certeiro pegaria a barra de tempo.
+        if (!_ro) dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, ActualHeight));
+        double trackStart = Wavy ? _v * w : 0;
         if (trackStart < w)
             dc.DrawRoundedRectangle(K.Track, null, new Rect(trackStart, y, w - trackStart, h), h / 2, h / 2);
         // A barra de leitura (o progresso) não tem ponto: em 0:00 ele parecia um botão para arrastar, e não dá para
         // mover. Nas barras que o usuário move o mínimo continua: o disco é o único indicador de posição delas
         // (Volume e Brilho não têm thumb) e, sem ele, em 0% sobrava um trilho vazio, sem onde pegar.
-        double fw = _ro ? _v * w : Math.Max(h, _v * w);
+        double fw = _ro || Scrub ? _v * w : Math.Max(h, _v * w);
         double thumbY = ActualHeight / 2;
-        if (_snake && _ro) DrawSnake(dc, w, h, y);
+        if (Wavy) DrawSnake(dc, w, h, y);
         else if (fw > 0) dc.DrawRoundedRectangle(Fill, null, new Rect(0, y, fw, h), h / 2, h / 2);
         if (_showThumb)
         {
@@ -940,20 +947,22 @@ public sealed class PillSlider : FrameworkElement, IFrameSink
     protected override void OnKeyDown(KeyEventArgs e)
     {
         if (ReadOnly) { base.OnKeyDown(e); return; }
-        double step = (Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? Math.Max(Jump, KeyStep) : KeyStep;
+        double jump = Math.Max(JumpStep, KeyStep), step = (Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? jump : KeyStep;
         double? to = e.Key switch
         {
             Key.Left or Key.Down => _v - step,
             Key.Right or Key.Up => _v + step,
-            Key.PageDown => _v - Math.Max(Jump, KeyStep),
-            Key.PageUp => _v + Math.Max(Jump, KeyStep),
+            Key.PageDown => _v - jump,
+            Key.PageUp => _v + jump,
             Key.Home => 0,
             Key.End => 1,
             _ => null,
         };
         if (to is not double v) { base.OnKeyDown(e); return; }
         e.Handled = true;
+        if (_drag) return;
         Apply(v);
+        Committed?.Invoke(_v);
     }
 
     /// <summary>Sem o par de automação o leitor de tela vê a barra como um retângulo sem valor nem ação.</summary>
@@ -972,8 +981,13 @@ public sealed class PillSlider : FrameworkElement, IFrameSink
         public double Minimum => 0;
         public double Maximum => 1;
         public double SmallChange => Sl.KeyStep;
-        public double LargeChange => Math.Max(Jump, Sl.KeyStep);
-        public void SetValue(double value) => Sl.Apply(value);
+        public double LargeChange => Math.Max(Sl.JumpStep, Sl.KeyStep);
+        public void SetValue(double value)
+        {
+            if (Sl.ReadOnly || Sl._drag) return;
+            Sl.Apply(value);
+            Sl.Committed?.Invoke(Sl._v);
+        }
     }
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
@@ -985,7 +999,25 @@ public sealed class PillSlider : FrameworkElement, IFrameSink
 
     protected override void OnMouseMove(MouseEventArgs e) { if (_drag) Set(e.GetPosition(this)); }
 
-    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e) { if (_drag) { _drag = false; ReleaseMouseCapture(); } e.Handled = true; }
+    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        if (!_drag) return;
+        _drag = false;
+        ReleaseMouseCapture();
+        Committed?.Invoke(_v);
+    }
+
+    /// <summary>Outra janela ou o Windows tomou o mouse no meio: sem isto a barra continuaria seguindo o ponteiro solto.</summary>
+    protected override void OnLostMouseCapture(MouseEventArgs e) { base.OnLostMouseCapture(e); CancelDrag(); }
+
+    public void CancelDrag()
+    {
+        if (!_drag) return;
+        _drag = false;
+        if (IsMouseCaptured) ReleaseMouseCapture();
+        Cancelled?.Invoke();
+    }
 }
 
 /// <summary>Circular usage ring gauge. Null value renders dashed track with "—" (never fabricates data).</summary>
@@ -1210,7 +1242,7 @@ public sealed class Dropdown : Border
         {
             switch (e.Key)
             {
-                case Key.Enter or Key.Space: e.Handled = true; Pick(idx); break;
+                case Key.Enter or Key.Space: e.Handled = true; if (!e.IsRepeat) Pick(idx); break;
                 case Key.Escape: e.Handled = true; Close(); Focus(); break;
                 case Key.Down or Key.Up: e.Handled = true; Move(e.Key == Key.Down ? 1 : -1); break;
             }
@@ -1276,7 +1308,7 @@ public sealed class Dropdown : Border
         if (!_enabled) return;
         switch (e.Key)
         {
-            case Key.Enter or Key.Space: e.Handled = true; Tap(); break;
+            case Key.Enter or Key.Space: e.Handled = true; if (!e.IsRepeat) Tap(); break;
             case Key.Escape: if (_popup.IsOpen) { e.Handled = true; Close(); } break;
             case Key.Down or Key.Up: e.Handled = true; Move(e.Key == Key.Down ? 1 : -1); break;
         }

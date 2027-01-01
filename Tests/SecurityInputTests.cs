@@ -105,18 +105,34 @@ static partial class Program
                 string Package(string version, params (string, string)[] files) => Zip($"TzIsland-{version}-full.nupkg", best, files);
                 string now = Package("5.0.0", ("b", "1")), old = Package("4.12.1", ("b", "0")), next = Package("5.1.0", ("b", "2"));
                 bool Kept(string version) => File.Exists(Path.Combine(sealDir, $"TzIsland-{version}-full.nupkg"));
-                Check("sem chave, nada sai da pasta de pacotes", UpdateSeal.Clean(sealDir, "5.0.0", Array.Empty<string>(), "") && Kept("5.1.0"));
                 File.WriteAllText(Path.Combine(sealDir, UpdateSeal.FileName), UpdateSeal.Make(new("TzIsland", "5.1.0", Path.GetFileName(next), new string('A', 64), UpdateSeal.ContentOf(next)), ours));
-                Check("pacote conferido fica para ser aplicado na abertura", UpdateSeal.Clean(sealDir, "5.0.0", new[] { key }, "4.12.1") && Kept("5.1.0") && Kept("5.0.0") && Kept("4.12.1"));
+                Check("pacote conferido fica para ser aplicado na abertura", UpdateSeal.Clean(sealDir, "5.0.0", _ => new[] { key }, "4.12.1") && Kept("5.1.0") && Kept("5.0.0") && Kept("4.12.1"));
                 File.Delete(next); Package("5.1.0", ("b", "outro"));
                 using (File.Open(next, FileMode.Open, FileAccess.Read, FileShare.Read))
-                    Check("pacote sem selo que não sai da pasta impede a aplicação", !UpdateSeal.Clean(sealDir, "5.0.0", new[] { key }, "4.12.1"));
-                Check("pacote que ninguém conferiu não é aplicado na abertura", UpdateSeal.Clean(sealDir, "5.0.0", new[] { key }, "4.12.1") && !Kept("5.1.0") && Kept("5.0.0") && Kept("4.12.1"));
+                    Check("pacote sem selo que não sai da pasta impede a aplicação", !UpdateSeal.Clean(sealDir, "5.0.0", _ => new[] { key }, "4.12.1"));
+                Check("pacote que ninguém conferiu não é aplicado na abertura", UpdateSeal.Clean(sealDir, "5.0.0", _ => new[] { key }, "4.12.1") && !Kept("5.1.0") && Kept("5.0.0") && Kept("4.12.1"));
+                // A chave antiga fica com as versões dela: o pacote para voltar continua lá, e uma versão nova assinada com ela sai.
+                string[] ByVersion(string v) => UpdateSeal.Needed(v, "4.16.0") ? new[] { other } : new[] { key };
+                void Seal(string version, System.Security.Cryptography.ECDsa by) => File.WriteAllText(Path.Combine(sealDir, UpdateSeal.FileName), UpdateSeal.Make(new("TzIsland", version, "x", new string('A', 64),
+                    UpdateSeal.ContentOf(Path.Combine(sealDir, $"TzIsland-{version}-full.nupkg"))), by));
+                Package("4.16.0", ("b", "4")); Seal("4.16.0", ours);
+                Check("voltar à 4.16.0 com o selo da chave antiga vale", UpdateSeal.Clean(sealDir, "5.0.0", ByVersion, "4.12.1") && Kept("4.16.0"));
+                Package("5.1.0", ("b", "2")); Seal("5.1.0", ours);
+                Check("versão nova com o selo da chave antiga sai da pasta", UpdateSeal.Clean(sealDir, "5.0.0", ByVersion, "4.12.1") && !Kept("5.1.0"));
+                Package("5.1.0", ("b", "2")); Seal("5.1.0", theirs);
+                Check("versão nova com o selo da chave nova fica", UpdateSeal.Clean(sealDir, "5.0.0", ByVersion, "4.12.1") && Kept("5.1.0"));
+                Check("sem nenhuma chave, nada é aplicado", UpdateSeal.Clean(sealDir, "5.0.0", _ => Array.Empty<string>(), "4.12.1") && !Kept("5.1.0") && Kept("5.0.0"));
                 bool twice = false;
                 try { UpdateSeal.ContentOf(Zip("f", best, ("b", "2"), ("B", "3"))); } catch (InvalidDataException) { twice = true; }
                 Check("arquivo repetido no pacote é recusado", twice);
             }
             finally { Directory.Delete(sealDir, true); }
+            Check("a chave antiga só vale até a 4.16.0", new[] { "4.13.0", "4.16.0" }.All(v => UpdateKeys.For(v) == UpdateKeys.Old) && new[] { "4.16.1", "4.17.0", "5.0.0", "4.16.0.1", "4.17.0-beta", "", "x" }.All(v => UpdateKeys.For(v) == UpdateKeys.Current)
+                && !UpdateKeys.Old.Intersect(UpdateKeys.Current).Any());
+            // O selo público da 4.16.0, como está no Release.
+            const string real = @"{""Pacote"":""eyJJZCI6IlR6SXNsYW5kIiwiVmVyc2lvbiI6IjQuMTYuMCIsIkZpbGVOYW1lIjoiVHpJc2xhbmQtNC4xNi4wLWZ1bGwubnVwa2ciLCJTaGEyNTYiOiI2QzIxRjdFNUY1MDY0MTE4NTk0RkUzOTY0MUQzRjY5QkE4QUE3QTdCMDAxNTc5MjQ5MUI4MjJGMkI5MDk1RTJFIiwiQ29udGVudCI6IjBERUQwMzk1NTM3QUM1RDNFNUFDMkFFODMxRjNERUJENEEwRDk0Mzc0RUIzNjEzOUZCMzU4NUUxNEM4RTNBOTYifQ=="",""Assinatura"":""Epm3kjXd9xNB5tF77Bbu7De1hXh931dAx4sn36m1l91Di0q0f1XJBxpa01/dH198Ku57lqb2da6oOosRawV2MA==""}";
+            Check("o selo publicado da 4.16.0 continua valendo, e só para ela", UpdateSeal.Open(real, UpdateKeys.For("4.16.0"), "TzIsland", "4.16.0") is { FileName: "TzIsland-4.16.0-full.nupkg" }
+                && UpdateSeal.Open(real, UpdateKeys.For("4.17.0"), "TzIsland", "4.16.0") == null && UpdateSeal.Open(real, UpdateKeys.Old, "TzIsland", "4.17.0") == null);
             Check("só as versões antigas podem voltar sem selo", !UpdateSeal.Needed("4.12.1", "4.12.1") && UpdateSeal.Needed("4.13.0", "4.12.1") && UpdateSeal.Needed("4.13.0", "") && UpdateSeal.Needed("x", "4.12.1"));
         }
 
@@ -203,7 +219,10 @@ static partial class Program
             Fresh();
             web.Replies.Enqueue((200, JsonSerializer.Serialize(new { text = "manda mensagem para Maria dizendo cheguei" })));
             orb.AskAsync(null, wav).GetAwaiter().GetResult();
-            Check("com o chamado continua mandando", sent is [("Maria", _)], string.Join(",", sent));
+            Check("com o chamado, pergunta antes", sent.Count == 0 && orb is { Attentive: true, Pending: { Confirm: true, Who: "Maria" } }, orb.Reply.ToString());
+            web.Replies.Enqueue((200, JsonSerializer.Serialize(new { text = "pode enviar" })));
+            orb.AskAsync(null, wav).GetAwaiter().GetResult();
+            Check("e o sim falado manda", sent is [("Maria", _)], string.Join(",", sent));
             orb.Rest();
 
             // O pedido escrito que a própria ilha entende não ganha passo a mais.

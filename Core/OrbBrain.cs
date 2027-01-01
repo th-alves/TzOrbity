@@ -87,6 +87,7 @@ public static class OrbBrain
             Tool("pomodoro", "Inicia ou pausa o pomodoro.", new() { ["ligar"] = Of("boolean", "true inicia") }, "ligar"),
             Tool("nao_perturbar", "Liga ou desliga o Não perturbar.", new() { ["ligar"] = Of("boolean", "true liga") }, "ligar"),
             Tool("abrir_programa", "Abre um programa instalado no PC.", new() { ["nome"] = Of("string", "Só o nome do programa, por exemplo Spotify") }, "nome"),
+            Tool("fechar_programa", "Fecha um programa aberto no PC, como o X da janela.", new() { ["nome"] = Of("string", "Só o nome do programa, como foi dito, por exemplo Spotify") }, "nome"),
             Tool("pesquisar", "Pesquisa na internet. Use para notícias, preços, placares, clima de outra cidade e qualquer fato recente.", new()
             {
                 ["pergunta"] = Of("string", "A pergunta completa"),
@@ -198,14 +199,14 @@ public static class OrbBrain
     internal static OrbAnswer Read(string json, IReadOnlyDictionary<string, string> sections)
     {
         using var doc = JsonDocument.Parse(json);
-        if (!doc.RootElement.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0
-            || !choices[0].TryGetProperty("message", out var message)) return new("", Array.Empty<OrbCommand>());
+        if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0
+            || choices[0].ValueKind != JsonValueKind.Object || !choices[0].TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object) return new("", Array.Empty<OrbCommand>());
         var commands = new List<OrbCommand>();
         var raw = new List<JsonNode>();
         if (message.TryGetProperty("tool_calls", out var calls) && calls.ValueKind == JsonValueKind.Array)
             foreach (var call in calls.EnumerateArray())
             {
-                if (commands.Count == MostActions || !call.TryGetProperty("function", out var f)) continue;
+                if (commands.Count == MostActions || call.ValueKind != JsonValueKind.Object || !call.TryGetProperty("function", out var f) || f.ValueKind != JsonValueKind.Object) continue;
                 var node = JsonNode.Parse(call.GetRawText())!;
                 node["id"] ??= "c" + raw.Count;
                 raw.Add(node);
@@ -255,6 +256,7 @@ public static class OrbBrain
             case "pomodoro": return Flag("ligar") is { } focus ? new(focus ? OrbVerb.PomodoroStart : OrbVerb.PomodoroStop) : null;
             case "nao_perturbar": return Flag("ligar") is { } quiet ? new(quiet ? OrbVerb.DndOn : OrbVerb.DndOff) : null;
             case "abrir_programa": return Text("nome") is { Length: > 0 } app ? new(OrbVerb.App, Arg: app) : null;
+            case "fechar_programa": return Text("nome") is { Length: > 0 } shut ? new(OrbVerb.Quit, Arg: shut) : null;
             case "pesquisar": return Text("pergunta") is { Length: > 0 } ask ? new(Flag("navegador") == true ? OrbVerb.Browse : OrbVerb.Search, Arg: ask) : null;
             case "informar":
                 return Text("o_que") switch
@@ -264,7 +266,7 @@ public static class OrbBrain
             case "bebi_agua": return new(OrbVerb.Water);
             case "mensagem":
                 string message = Str(a, "texto").Trim();
-                return new(OrbVerb.Message, Arg: Text("para"), Text: message.Length > WhatsApp.MaxText ? message[..WhatsApp.MaxText] : message, Formal: Text("tom") == "formal");
+                return new(OrbVerb.Message, Arg: Text("para"), Text: message, Formal: Text("tom") == "formal");
             case "abrir_secao": return sections.TryGetValue(Text("secao"), out var id) ? new(OrbVerb.Open, Arg: id) : null;
             default: return null;
         }

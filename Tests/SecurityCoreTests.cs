@@ -7,7 +7,7 @@ static partial class Program
 {
     static void SecurityCoreTests()
     {
-        Console.WriteLine("segurança: linha de comando, pipe, rotinas e volta de versão");
+        Console.WriteLine("segurança: linha de comando, pipe e volta de versão");
         Check("texto de aviso não vale como opção", Cli.Switches(new[] { "--notify", "--connect-codex", "--disconnect-claude" }) is ["--notify"]);
         Check("mensagem de agente não vale como opção", Cli.Switches(new[] { "--agent", "claude", "--message", "--safe-mode", "--state", "done" })
             .SequenceEqual(new[] { "--agent", "claude", "--message", "--state", "done" }));
@@ -23,15 +23,6 @@ static partial class Program
             wait.Wait(2000);
             Check("o pipe deste usuário é reconhecido só com permissão de escrita", Ipc.Ours(client));
         }
-
-        string before = Settings.Current.Routines;
-        try
-        {
-            Settings.Current.Routines = "A = routine B\nB = routine A";
-            Hub.RunRoutine("A");
-            Check("rotina que chama a si mesma não derruba o app", true);
-        }
-        finally { Settings.Current.Routines = before; }
 
         var files = new[] { @"C:\p\TzIsland-4.12.1-full.nupkg", @"C:\p\TzIsland-4.12.0-full.nupkg", @"C:\p\TzIsland-4.13.0-delta.nupkg", @"C:\p\releases.win.json" };
         Check("a volta de versão tira os outros pacotes, inclusive o da versão atual",
@@ -49,7 +40,8 @@ static partial class Program
             && shown.EndsWith("e mais 9, que não cabem aqui: Atalho (9)"), shown);
         Check("texto de agente igual a uma opção continua sendo texto",
             Cli.Parse(new[] { "--agent", "x", "--message", "--notify" }) is { Type: "agent", Text: "--notify" }
-            && Cli.Parse(new[] { "--agent", "x", "--message", "--routine", "--state", "done" }) is { Type: "agent", Text: "--routine", State: "done" });
+            && Cli.Parse(new[] { "--agent", "x", "--message", "--timer", "--state", "done" }) is { Type: "agent", Text: "--timer", State: "done" });
+        Check("as rotinas saíram: a opção antiga não faz nada", Cli.Parse(new[] { "--routine", "dnd on" }) == null);
         Check("o Explorador é aberto pelo caminho inteiro", Path.IsPathFullyQualified(Native.Explorer) && File.Exists(Native.Explorer));
     }
 }

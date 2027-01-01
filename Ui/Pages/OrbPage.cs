@@ -35,7 +35,7 @@ public sealed class OrbPage : PageBase
         }),
         ("zap", "Programas e atalhos", new[]
         {
-            ("abrir…", "e o nome de um programa"), ("abrir…", "e o nome de um atalho seu"), ("rotina…", "e o nome de uma rotina salva")
+            ("abrir…", "ou \"fechar…\" e o nome do programa"), ("abrir…", "e o nome de um atalho seu")
         }),
         ("chat", "WhatsApp", new[]
         {
@@ -44,7 +44,7 @@ public sealed class OrbPage : PageBase
         ("bulb", "Com uma IA ligada", new[]
         {
             ("me lembra em meia hora", "peça do seu jeito"), ("quem inventou o avião", "tire dúvidas"), ("pesquisa o preço do dólar", "ache na internet"),
-            ("", "Há opções grátis na página \"E aí, Orb\" das Configurações.")
+            ("", "Há opções grátis na página \"Orb\" das Configurações.")
         })
     };
     /// <summary>A cor de cada assunto, aqui e nas Configurações (<see cref="SettingsCards.Ink"/>).</summary>
@@ -100,7 +100,7 @@ public sealed class OrbPage : PageBase
 
     static Brush InkOf(string icon) => SettingsCards.Ink(Inks[Math.Max(0, Array.FindIndex(Ideas, i => i.Icon == icon))]);
 
-    readonly AyaHeader _header = AyaKit.Header("orb", "E aí, Orb");
+    readonly AyaHeader _header = AyaKit.Header("orb", "Orb");
     readonly StackPanel _talk = new();                      // a conversa
     readonly ScrollViewer _talkScroll;
     readonly Grid _sent = K.Cols("auto", "*", "auto");
@@ -155,7 +155,7 @@ public sealed class OrbPage : PageBase
         var always = new Border
         {
             Height = 34, CornerRadius = new CornerRadius(17), Background = K.Card, BorderBrush = K.Stroke, BorderThickness = new Thickness(1), Padding = new Thickness(14, 0, 6, 0),
-            HorizontalAlignment = HorizontalAlignment.Center, Child = row, ToolTip = "Deixa o microfone aberto esperando \"E aí, Orb\". O chamado é reconhecido neste PC."
+            HorizontalAlignment = HorizontalAlignment.Center, Child = row, ToolTip = $"Deixa o microfone aberto esperando \"{OrbText.Call}\". O chamado é reconhecido neste PC."
         };
         _always.SnapTo(Settings.Current.OrbAlways);
         _always.Toggled += on => { Settings.Current.OrbAlways = on; Settings.Apply(SettingsChange.Behavior); };
@@ -168,7 +168,7 @@ public sealed class OrbPage : PageBase
         // Só aparece para quem deixa o microfone aberto e ainda não ensinou a voz, no lugar da segunda linha.
         _teach = AyaKit.Pill("Ensinar minha voz", () => { IslandWindow.Instance?.Collapse(); Svc.Orb.Teach(); }, K.Accent, null, 24, 12, 12);
         _teach.HorizontalAlignment = HorizontalAlignment.Center;
-        _teach.ToolTip = "O Orb aprende como você diz \"E aí, Orb\": ouve melhor e não ativa sozinho.";
+        _teach.ToolTip = $"O Orb aprende como você diz \"{OrbText.Lesson}\" e ouve melhor essa frase.";
         var second = new Grid { Height = 24 };
         second.Children.Add(_sub.Vc());
         second.Children.Add(_teach);
@@ -340,6 +340,7 @@ public sealed class OrbPage : PageBase
         await Svc.Orb.WriteAsync(said);
     }
 
+    internal string Written => _input.Text;     // harness
     /// <summary>Põe o cursor na caixa, com o começo de um pedido já escrito.</summary>
     public void Write(string start)
     {
@@ -420,7 +421,7 @@ public sealed class OrbPage : PageBase
         _orb.Set(orb.Preparing ? OrbMood.Waking : orb.Mood == OrbMood.None && orb.Awake && orb.Listening ? OrbMood.Waiting : orb.Mood, orb.Listening);
         if (orb.Turns.LastOrDefault() is { Title.Length: > 0 } turn && !orb.Busy && !ReferenceEquals(turn, _reacted)) { _reacted = turn; _orb.Act(OrbActs.For(turn.Title, turn.Sent)); }
         _always.IsOn = Settings.Current.OrbAlways;
-        _teach.Visibility = Settings.Current.OrbAlways && !orb.Knows && orb.Error == null && !orb.Awake && !orb.Busy ? Visibility.Visible : Visibility.Collapsed;
+        _teach.Visibility = Settings.Current.OrbAlways && !orb.Knows && !orb.Alone && orb.Error == null && !orb.Awake && !orb.Busy ? Visibility.Visible : Visibility.Collapsed;
         _sub.Visibility = _teach.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -437,7 +438,7 @@ public sealed class OrbPage : PageBase
         if (orb.Attentive) return ("Pode falar", stop);
         if (orb.Answering) return ("Pronto", "");
         if (orb.Awake) return orb.Listening ? ("Quer mais algo?", stop) : ("Iniciando…", "");
-        if (orb.Listening) return ("Diga \"E aí, Orb\"", "ou toque nele e fale");
+        if (orb.Listening) return ($"Diga \"{OrbText.Call}\"", "ou toque nele e fale");
         return ("Toque e fale", key.Length > 0 ? "ou aperte " + key : "ou escreva ao lado");
     }
 
@@ -491,6 +492,7 @@ public sealed class OrbPage : PageBase
         if (orb.Pending is { Confirm: true })
         {
             _picks.Children.Add(AyaKit.Pill("Enviar", () => _ = Svc.Orb.ConfirmAsync(), Brushes.Black, K.Accent, 28, 12, 14).M(0, 0, 6, 0));
+            _picks.Children.Add(AyaKit.Pill("Corrigir", () => { if (Svc.Orb.Amend() is { } text) Write(text); }, K.Fg, K.CardStrong, 28, 12, 12).M(0, 0, 6, 0));
             _picks.Children.Add(AyaKit.Pill("Não enviar", () => Svc.Orb.Refuse(), K.Fg, K.CardStrong, 28, 12, 12));
         }
         // Respondeu: o próximo pedido já está ali, a um clique.
@@ -550,7 +552,7 @@ public sealed class OrbPage : PageBase
         _helpNote.Text = orb.Fix switch
         {
             SpeechFix.InstallLanguage when orb.Installing => "Leva alguns minutos. Acompanhe na janela que abriu.",
-            SpeechFix.InstallLanguage => "O download é do próprio Windows e pede permissão de administrador.",
+            SpeechFix.InstallLanguage => "O download é do próprio Windows e pede permissão de administrador. Outra saída é ligar a fala livre, nas Configurações do Orb.",
             SpeechFix.SpeechPrivacy => "Ligue \"Reconhecimento de fala online\" e toque no microfone de novo.",
             SpeechFix.Microphone => "Libere o microfone para aplicativos da área de trabalho e toque no microfone de novo.",
             _ => ""

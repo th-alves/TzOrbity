@@ -6,14 +6,18 @@ namespace TzOrbity;
 
 /// <summary>
 /// Notas: editor de texto formatado com barra de formatação em cápsula; a lista de notas divide a largura quando pedida.
-/// O cabeçalho (contador, botão da lista e ações) é exibido pela página Produtividade, ao lado das abas.
+/// A primeira linha é o título. O cabeçalho (busca, nova nota e o menu com o resto) é exibido pela página Produtividade, ao lado das abas.
 /// </summary>
 sealed class NotesView : PageBase
 {
     static readonly CultureInfo Pt = new("pt-BR");
     static readonly Brush EditorBg = K.Card, EditorStroke = K.Stroke,
         CodeBg = K.CardStrong, Selection = K.AccentTint(0x66);
-    const double HeadingSize = 16.8, BodySize = 12.8;   // múltiplos de 0,8 DIP: 21 e 16 px a 125%
+    const double TitleSize = 19.2, HeadingSize = 16.8, BodySize = 12.8;   // múltiplos de 0,8 DIP: 24, 21 e 16 px a 125%
+    /// <summary>Uma primeira linha mais comprida que isto é texto corrido, não título.</summary>
+    const int LongestTitle = 80;
+    /// <summary>O espaço do "Salvo", no canto da primeira linha.</summary>
+    const double SavedRoom = 84;
 
     readonly RichTextBox _edit = new();
     readonly Border _editorCard;
@@ -26,10 +30,21 @@ sealed class NotesView : PageBase
     readonly StackPanel _list = new();
     readonly Dictionary<string, Button> _fmtBtns = new();
     readonly DispatcherTimer _debounce = new() { Interval = TimeSpan.FromMilliseconds(600) };
-    readonly TextBlock _count = K.T("", 12, K.Label, true);
-    Button _listBtn = null!;
-    readonly Border _savedDot = new() { Width = 26, Height = 26, CornerRadius = new CornerRadius(13) };
+    readonly TextBox _search = K.SlimBox("Buscar nas notas");
+    Button _searchBtn = null!, _moreBtn = null!;
+    readonly ContextMenu _more = new();
+    readonly MenuItem _listItem = new() { Icon = Ico.Make("lyrics", 14, K.Fg, 1.9) };
+    bool _searching, _listBefore;
+    readonly FrameworkElement _savedMark = Ico.Make("check", 13, K.Label, 2.2);
+    readonly TextBlock _savedText = K.T("Salvo", 12, K.Label);
+    readonly StackPanel _saved = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 5, 6, 0), Background = Brushes.Transparent, Cursor = Cursors.Arrow };
     readonly Button _maxBtn;
+    // Depois de apagar: o que aconteceu e a volta, no rodapé do editor, por alguns segundos.
+    readonly TextBlock _undoText = K.T("", 12, K.Dim);
+    readonly Border _undoBar = new() { Background = K.Raised, BorderBrush = EditorStroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(16), Padding = new Thickness(12, 2, 2, 2), Margin = new Thickness(0, 0, 8, 0), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+    readonly Button _undoBtn;
+    internal readonly DispatcherTimer _undoTimer = new() { Interval = TimeSpan.FromSeconds(8) };
+    readonly Grid _footer = K.Cols("*", "auto");
     Note? _cur;
     bool _loading, _showList, _maximized, _shown;
 
@@ -40,7 +55,7 @@ sealed class NotesView : PageBase
     {
         // ---------------- Editor
         _edit.Background = Brushes.Transparent; _edit.BorderThickness = new Thickness(0); _edit.Foreground = K.Fg;
-        _edit.CaretBrush = K.White; _edit.SelectionBrush = Selection; _edit.SelectionOpacity = 0.45;
+        _edit.CaretBrush = K.Accent; _edit.SelectionBrush = Selection; _edit.SelectionOpacity = 0.45;
         _edit.FontFamily = K.Font; _edit.FontSize = BodySize; _edit.Padding = new Thickness(0);
         _edit.FocusVisualStyle = null; _edit.AcceptsTab = true; _edit.IsDocumentEnabled = true;
         _edit.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
@@ -52,7 +67,11 @@ sealed class NotesView : PageBase
         var edGrid = new Grid();
         edGrid.Children.Add(_edit);
         edGrid.Children.Add(_hint);
-        _maxBtn = RoundBtn("maximize", "Expandir editor", ToggleMax, 26, 13);
+        _saved.Children.Add(_savedMark.M(0, 0, 5, 0));
+        _saved.Children.Add(_savedText.Vc());
+        edGrid.Children.Add(_saved);
+        _maxBtn = RoundBtn("maximize", "Expandir editor", ToggleMax, 26, 14);
+        _maxBtn.Background = Brushes.Transparent;
         // ---------------- Barra de formatação (no rodapé do editor)
         AddFmt("bold", TextIcon("B", 13.6, FontWeights.Bold), "Negrito (Ctrl+B)", () => EditingCommands.ToggleBold.Execute(null, _edit));
         AddFmt("italic", TextIcon("I", 13.6, FontWeights.Normal, italic: true), "Itálico (Ctrl+I)", () => EditingCommands.ToggleItalic.Execute(null, _edit));
@@ -61,15 +80,26 @@ sealed class NotesView : PageBase
         _format.Children.Add(new Border { Width = 1, Height = 14, Background = K.Stroke, Margin = new Thickness(3, 0, 3, 0), IsHitTestVisible = false });
         AddFmt("list", Ico.Make("list", 14, K.Fg, 1.9), "Lista com marcadores (Ctrl+Shift+L)", () => EditingCommands.ToggleBullets.Execute(null, _edit));
         AddFmt("number", Ico.Make("list-ordered", 14, K.Fg, 1.8), "Lista numerada (Ctrl+Shift+N)", () => EditingCommands.ToggleNumbering.Execute(null, _edit));
-        AddFmt("heading", TextIcon("AA", 12, FontWeights.SemiBold), "Título (Ctrl+Shift+H)", ToggleHeading);
+        AddFmt("heading", TextIcon("Aa", 13, FontWeights.SemiBold), "Título (Ctrl+Shift+H)", ToggleHeading);
         _formatBar.Child = _format;
         _formatBar.Cursor = Cursors.Arrow;
 
-        var bar = K.Cols("*", "auto");
+        _undoBtn = K.TextBtn("Desfazer", Undo, false, 12);
+        _undoBtn.Height = 26; _undoBtn.Padding = new Thickness(12, 0, 12, 0); _undoBtn.Tag = new CornerRadius(13);
+        _undoBtn.Background = K.AccentTint(0x40); _undoBtn.Margin = new Thickness(10, 0, 0, 0);
+        _undoBtn.ToolTip = "Trazer a nota de volta";
+        var undo = new StackPanel { Orientation = Orientation.Horizontal };
+        undo.Children.Add(_undoText.Vc());
+        undo.Children.Add(_undoBtn);
+        _undoBar.Child = undo;
+
+        var bar = _footer;
         bar.Margin = new Thickness(0, 6, 0, 0);
         bar.Cursor = Cursors.Arrow;
         bar.Children.Add(_formatBar);
+        bar.Children.Add(_undoBar);
         bar.Children.Add(_maxBtn.At(col: 1).Vc());
+        bar.SizeChanged += (_, _) => FitFooter();
 
         var cardIn = K.Rows("*", "auto");
         cardIn.Children.Add(edGrid);
@@ -97,53 +127,151 @@ sealed class NotesView : PageBase
             _debounce.Stop(); _debounce.Start(); SetSaved(false);
         };
         _edit.SelectionChanged += (_, _) => SyncFmtState();
+        // Rolou: o texto passaria por baixo do "Salvo".
+        _edit.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) => _saved.Visibility = e.VerticalOffset > 2 ? Visibility.Hidden : Visibility.Visible));
         // A ilha não rouba o foco do Windows; ao clicar/focar o editor ela passa a aceitar o teclado.
         _edit.PreviewMouseLeftButtonDown += (_, _) => IslandWindow.Instance?.EnableKeyboard();
         _edit.GotKeyboardFocus += (_, _) => IslandWindow.Instance?.EnableKeyboard();
         _edit.PreviewKeyDown += OnKeys;
         _debounce.Tick += (_, _) => { _debounce.Stop(); Persist(); };
+        _undoTimer.Tick += (_, _) =>
+        {
+            if (!_undoBar.IsMouseOver && !_undoBtn.IsKeyboardFocused) LetGo();       // com a mão a caminho, espera mais
+        };
 
         if (Svc.Notes.Items.Count == 0) Svc.Notes.Add();
         Open(Svc.Notes.Items[0]);
     }
 
-    public override bool KeepOpen => _edit.IsKeyboardFocusWithin;
+    public override bool KeepOpen => _edit.IsKeyboardFocusWithin || _search.IsKeyboardFocusWithin || _more.IsOpen;
     public override IEnumerable<FrameworkElement> RevealTargets =>
         _showList ? new FrameworkElement[] { _leftHost, _editorCard } : new FrameworkElement[] { _editorCard };
     public override void Shown()
     {
         _shown = true;
-        UpdateCount();                       // o Orb e a captura rápida criam notas com a página fechada
-        if (_showList) RefreshList();
+        if (_showList) RefreshList();        // o Orb e a captura rápida criam notas com a página fechada
+        // Apagou e a ilha recolheu, ou trocou de aba: na volta ainda dá tempo.
+        if (DateTime.Now - Svc.Notes.GoneAt > TimeSpan.FromMinutes(2)) Svc.Notes.Forget();
+        SyncUndo();
     }
-    public override void Hidden() { _shown = false; if (_debounce.IsEnabled) { _debounce.Stop(); Persist(); } }
+    public override void Hidden() { _shown = false; _more.IsOpen = false; _undoTimer.Stop(); if (_debounce.IsEnabled) { _debounce.Stop(); Persist(); } }
 
     // ======================================================================= Cabeçalho
     FrameworkElement BuildToolbar()
     {
-        var g = K.Cols("auto", "auto", "auto", "*", "auto");
-        g.Children.Add(_count.Vc().M(0, 0, 10, 0));
-        _listBtn = RoundBtn("lyrics", "Mostrar lista de notas", () => ShowList(!_showList), 28, 14);
-        g.Children.Add(_listBtn.At(col: 2).Vc());
+        _search.Width = 140; _search.Height = 28; _search.Visibility = Visibility.Collapsed; _search.Margin = new Thickness(0, 0, 6, 0);
+        System.Windows.Automation.AutomationProperties.SetName(_search, "Buscar nas notas");
+        _search.PreviewMouseLeftButtonDown += (_, _) => IslandWindow.Instance?.EnableKeyboard();
+        _search.GotKeyboardFocus += (_, _) => IslandWindow.Instance?.EnableKeyboard();
+        _search.TextChanged += (_, _) => { if (_searching) RefreshList(); };
+        _search.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape) { e.Handled = true; Search(false); _edit.Focus(); }
+            else if (e.Key == Key.Enter && Found().FirstOrDefault() is { } first) { e.Handled = true; Open(first); _edit.Focus(); }
+        };
+        _searchBtn = RoundBtn("search", "Buscar nas notas (Ctrl+F)", () => Search(!_searching), 28, 16);
+        _searchBtn.Background = Brushes.Transparent;
 
-        // Ações à direita: salvo · nova (principal) · exportar · excluir · ajuda
-        var acts = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-        _savedDot.ToolTip = "Salvo";
-        acts.Children.Add(_savedDot.M(0, 0, 6, 0));
-        acts.Children.Add(RoundBtn("plus", "Nova nota", NewNote, 28, 14, solid: true).M(0, 0, 6, 0));
-        acts.Children.Add(RoundBtn("download", "Exportar nota (.txt)", Export, 28, 14).M(0, 0, 6, 0));
-        acts.Children.Add(RoundBtn("trash", "Excluir nota", Delete, 28, 14).M(0, 0, 6, 0));
-        // Só informa (o tooltip é a ajuda): nome em português, mas fora da ordem de tabulação — um Tab que não faz
-        // nada é pior que Tab nenhum.
-        var info = RoundBtn("info", "Atalhos de teclado", () => { }, 28, 15);
-        info.ToolTip = "Atalhos:\nCtrl+B negrito · Ctrl+I itálico · Ctrl+Shift+X riscado\nCtrl+E código · Ctrl+Shift+L lista · Ctrl+Shift+N numerada\nCtrl+Shift+H título · Ctrl+N nova nota\n\nAs notas são salvas sozinhas, só neste PC.";
-        info.Focusable = false;
-        System.Windows.Input.KeyboardNavigation.SetIsTabStop(info, false);
-        ToolTipService.SetInitialShowDelay(info, 150); ToolTipService.SetShowDuration(info, 20000);
-        acts.Children.Add(info);
-        g.Children.Add(acts.At(col: 4));
-        return g;
+        var add = new StackPanel { Orientation = Orientation.Horizontal };
+        add.Children.Add(Ico.Make("plus", 14, K.Accent, 2.0));
+        add.Children.Add(K.Lbl("Nova nota", 12, K.Fg).M(7, 0, 0, 0.8));
+        var fresh = new Button
+        {
+            Style = K.Fill, Height = 28, Padding = new Thickness(11, 0, 13, 0), Tag = new CornerRadius(14), Background = K.AccentTint(0x2E),
+            BorderBrush = K.AccentTint(0x66), BorderThickness = new Thickness(1), Content = add, ToolTip = "Nova nota (Ctrl+N)", Cursor = Cursors.Hand
+        };
+        FK.Accessible(fresh, "Nova nota");
+        Interaction.Press(fresh);
+        fresh.Click += (_, _) => NewNote();
+
+        MenuItem Entry(string text, string icon, Action run)
+        {
+            var item = new MenuItem { Header = text, Icon = Ico.Make(icon, 14, K.Fg, 1.9) };
+            item.Click += (_, _) => run();
+            return item;
+        }
+        _listItem.Click += (_, _) => ToggleList();
+        _more.Items.Add(_listItem);
+        _more.Items.Add(Entry("Exportar em .txt", "download", Export));
+        // Só informa: a dica é a ajuda.
+        var help = new MenuItem
+        {
+            Header = "Atalhos de teclado", Icon = Ico.Make("keyboard", 14, K.Fg, 1.9), StaysOpenOnClick = true,
+            ToolTip = "Ctrl+B negrito · Ctrl+I itálico · Ctrl+Shift+X riscado\nCtrl+E código · Ctrl+Shift+L lista · Ctrl+Shift+N numerada\nCtrl+Shift+H título · Ctrl+N nova nota · Ctrl+F buscar\n\nAs notas são salvas sozinhas, só neste PC."
+        };
+        ToolTipService.SetInitialShowDelay(help, 150); ToolTipService.SetShowDuration(help, 20000);
+        _more.Items.Add(help);
+        _more.Items.Add(new Separator());
+        _more.Items.Add(Entry("Excluir nota", "trash", Delete));
+        _more.Opened += (_, _) => SyncMenu();
+        _moreBtn = RoundBtn("dots", "Mais opções", () => { _more.PlacementTarget = _moreBtn; _more.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom; _more.VerticalOffset = 4; _more.IsOpen = true; }, 28, 18);
+        _moreBtn.Content = Ico.Make("dots", 18, K.Fg, 3.2);
+        _moreBtn.Background = Brushes.Transparent;
+
+        var bar = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        bar.Children.Add(_search);
+        bar.Children.Add(_searchBtn.M(0, 0, 8, 0));
+        bar.Children.Add(fresh.M(0, 0, 6, 0));
+        bar.Children.Add(_moreBtn);
+        return bar;
     }
+
+    void SyncMenu()
+    {
+        int n = Svc.Notes.Items.Count;
+        _listItem.Header = _showList ? "Ocultar lista de notas" : "Mostrar lista de notas";
+        _listItem.InputGestureText = n == 1 ? "1 nota" : $"{n} notas";
+    }
+
+    internal void ToggleList()
+    {
+        bool show = !_showList;
+        if (_searching) Search(false);
+        ShowList(show);
+    }
+
+    /// <summary>A lupa abre o campo e a lista, que passa a mostrar só o que combina. Fechar deixa a lista como estava.</summary>
+    internal void Search(bool on)
+    {
+        if (on == _searching) return;
+        if (on)
+        {
+            if (_debounce.IsEnabled) { _debounce.Stop(); Persist(); }       // o que acabou de ser escrito também é achado
+            _listBefore = _showList;
+        }
+        _searching = on;
+        _search.Text = "";
+        _search.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        _searchBtn.Background = on ? K.AccentTint(0x40) : Brushes.Transparent;
+        ShowList(on || _listBefore);
+        Widened?.Invoke();
+        if (on && _shown) { IslandWindow.Instance?.EnableKeyboard(); Root.Dispatcher.BeginInvoke(() => { if (_searching) _search.Focus(); }, DispatcherPriority.Input); }
+    }
+
+    /// <summary>As notas em que aparecem todas as palavras procuradas, sem ligar para acento ou maiúscula.</summary>
+    internal IEnumerable<Note> Found()
+    {
+        var words = _searching ? OrbGrammar.Plain(_search.Text).Split(' ', StringSplitOptions.RemoveEmptyEntries) : [];
+        // Só emoji ou sinal: não sobra palavra nenhuma, e a busca é pelo que foi escrito mesmo.
+        if (_searching && words.Length == 0 && _search.Text.Trim() is { Length: > 0 } sign) return Svc.Notes.Items.Where(n => n.Text.Contains(sign, StringComparison.Ordinal));
+        return words.Length == 0 ? Svc.Notes.Items : Svc.Notes.Items.Where(n => OrbGrammar.Plain(n.Text) is var text && words.All(w => text.Contains(w, StringComparison.Ordinal)));
+    }
+    /// <summary>O campo de busca está aberto: o cabeçalho precisa de mais largura.</summary>
+    internal bool Wide => _searching;
+    internal event Action? Widened;
+    internal string Query { set => _search.Text = value; }
+    /// <summary>Para os testes: Enter no fim da primeira linha e uma palavra digitada embaixo. Devolve o tamanho e o peso dela.</summary>
+    internal (double Size, FontWeight Weight, double Title) TypeBelowTitle(string word)
+    {
+        _edit.CaretPosition = ((Paragraph)_edit.Document.Blocks.FirstBlock).ContentEnd;
+        LeaveTitle();
+        _edit.CaretPosition.InsertTextInRun(word);
+        var p = _edit.CaretPosition.Paragraph;
+        return (p.FontSize, p.FontWeight, TitleInSight);
+    }
+    internal void SaveNow() => Persist();
+    internal bool ListInSight => _leftHost.Visibility == Visibility.Visible;
+    internal double TitleInSight => _edit.Document.Blocks.FirstBlock is Paragraph p ? p.FontSize : 0;
 
     static Button RoundBtn(string icon, string tip, Action click, double size, double ico, bool solid = false)
     {
@@ -174,25 +302,13 @@ sealed class NotesView : PageBase
         _showList = show;
         _leftHost.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         if (show) RefreshList();
-        string tip = show ? "Ocultar lista de notas" : "Mostrar lista de notas";
-        _listBtn.ToolTip = tip;
-        System.Windows.Automation.AutomationProperties.SetName(_listBtn, tip);
-        _listBtn.Background = show ? K.AccentTint(0x40) : K.Raised;
     }
 
     void SetSaved(bool saved)
     {
-        _savedDot.Background = saved ? K.Raised : Brushes.Transparent;
-        _savedDot.BorderBrush = K.Stroke; _savedDot.BorderThickness = new Thickness(saved ? 0 : 1);
-        _savedDot.Child = saved ? Ico.Make("check", 13, K.Label, 2.2) : K.T("…", 12, K.Muted, true).Vc();
-        if (_savedDot.Child is FrameworkElement fe) fe.HorizontalAlignment = HorizontalAlignment.Center;
-        _savedDot.ToolTip = saved ? (_cur != null ? "Salvo às " + _cur.Updated.ToString("HH:mm", Pt) : "Salvo") : "Salvando…";
-    }
-
-    void UpdateCount()
-    {
-        int n = Svc.Notes.Items.Count;
-        _count.Text = n == 1 ? "1 nota" : $"{n} notas";
+        _savedMark.Visibility = saved ? Visibility.Visible : Visibility.Collapsed;
+        _savedText.Text = saved ? "Salvo" : "Salvando…";
+        _saved.ToolTip = saved && _cur != null ? "Salvo às " + _cur.Updated.ToString("HH:mm", Pt) : null;
     }
 
     // ======================================================================= Barra de formatação
@@ -233,8 +349,8 @@ sealed class NotesView : PageBase
         bool code = sel.GetPropertyValue(TextElement.FontFamilyProperty) is FontFamily ff && ff.Source == K.Mono.Source;
         var para = sel.Start.Paragraph;
         var list = para?.Parent as ListItem is ListItem li ? li.List : null;
-        bool heading = para != null && para.FontSize >= HeadingSize - 0.1;
-        Set("bold", bold && !heading); Set("italic", italic); Set("strike", strike); Set("code", code);
+        bool title = para != null && IsTitle(para), heading = !title && para != null && para.FontSize >= HeadingSize - 0.1;
+        Set("bold", bold && !heading && !title); Set("italic", italic); Set("strike", strike); Set("code", code);
         Set("list", list != null && list.MarkerStyle != TextMarkerStyle.Decimal);
         Set("number", list != null && list.MarkerStyle == TextMarkerStyle.Decimal);
         Set("heading", heading);
@@ -275,15 +391,61 @@ sealed class NotesView : PageBase
     {
         var sel = _edit.Selection;
         var start = sel.Start.Paragraph; if (start == null) return;
-        bool on = start.FontSize >= HeadingSize - 0.1;
+        bool on = !IsTitle(start) && start.FontSize >= HeadingSize - 0.1;
         foreach (var p in ParagraphsIn(sel))
         {
+            if (IsTitle(p)) continue;       // a primeira linha já é o título da nota
             p.FontSize = on ? BodySize : HeadingSize;
             p.FontWeight = on ? FontWeights.Normal : FontWeights.Bold;
             p.Margin = on ? new Thickness(0) : new Thickness(0, 4, 0, 2);
             // remove tamanhos/pesos aplicados por trecho, senão o título fica "manchado"
             new TextRange(p.ContentStart, p.ContentEnd).ApplyPropertyValue(TextElement.FontSizeProperty, p.FontSize);
         }
+    }
+
+    // ======================================================================= Título
+    /// <summary>
+    /// A primeira linha aparece como título. Só ao abrir a nota: mexer no texto durante a digitação entraria no Ctrl+Z da pessoa.
+    /// </summary>
+    static void MakeTitle(FlowDocument doc)
+    {
+        if (doc.Blocks.FirstBlock is not { } first) return;
+        if (first is Paragraph p && new TextRange(p.ContentStart, p.ContentEnd).Text.Length <= LongestTitle)
+        {
+            p.FontSize = TitleSize; p.FontWeight = FontWeights.Bold;
+            if (p.Inlines.Count > 0) new TextRange(p.ContentStart, p.ContentEnd).ApplyPropertyValue(TextElement.FontSizeProperty, TitleSize);
+            p.Margin = new Thickness(0, 0, SavedRoom, 6);
+        }
+        else first.Margin = new Thickness(first.Margin.Left, first.Margin.Top, SavedRoom, first.Margin.Bottom);
+    }
+
+    static bool IsTitle(Paragraph p) => p.PreviousBlock == null && p.Parent is FlowDocument && Math.Abs(p.FontSize - TitleSize) < 0.1;
+
+    /// <summary>Enter no título: a linha de baixo nasce como texto comum.</summary>
+    void LeaveTitle()
+    {
+        _edit.BeginChange();
+        try
+        {
+            if (!_edit.Selection.IsEmpty) _edit.Selection.Text = "";
+            _edit.CaretPosition = _edit.CaretPosition.InsertParagraphBreak();
+            if (_edit.CaretPosition.Paragraph is not { } p || IsTitle(p)) return;
+            Plainly(p);
+            if (_edit.Document.Blocks.FirstBlock is Paragraph top) (top.FontSize, top.FontWeight, top.Margin) = (TitleSize, FontWeights.Bold, new Thickness(0, 0, SavedRoom, 6));
+        }
+        finally { _edit.EndChange(); }
+        // O que se digita agora herdaria o jeito do título.
+        _edit.Selection.ApplyPropertyValue(TextElement.FontSizeProperty, BodySize);
+        _edit.Selection.ApplyPropertyValue(TextElement.FontWeightProperty, FontWeights.Normal);
+    }
+
+    static void Plainly(Paragraph p)
+    {
+        (p.FontSize, p.FontWeight, p.Margin) = (BodySize, FontWeights.Normal, new Thickness(0));
+        if (p.Inlines.Count == 0) return;
+        var all = new TextRange(p.ContentStart, p.ContentEnd);
+        all.ApplyPropertyValue(TextElement.FontSizeProperty, BodySize);
+        all.ApplyPropertyValue(TextElement.FontWeightProperty, FontWeights.Normal);
     }
 
     static IEnumerable<Paragraph> ParagraphsIn(TextSelection sel)
@@ -300,6 +462,7 @@ sealed class NotesView : PageBase
     {
         var m = Keyboard.Modifiers;
         bool ctrl = (m & ModifierKeys.Control) != 0, shift = (m & ModifierKeys.Shift) != 0;
+        if (e.Key == Key.Enter && m == ModifierKeys.None && _edit.Selection.Start.Paragraph is { } at && IsTitle(at)) { e.Handled = true; LeaveTitle(); SyncFmtState(); return; }
         if (!ctrl) return;
         Action? a = (e.Key, shift) switch
         {
@@ -309,6 +472,7 @@ sealed class NotesView : PageBase
             (Key.N, true) => () => EditingCommands.ToggleNumbering.Execute(null, _edit),
             (Key.H, true) => ToggleHeading,
             (Key.N, false) => NewNote,
+            (Key.F, false) => () => Search(true),
             (Key.U, false) => () => { },          // sem sublinhado: não faz parte do visual das notas
             _ => null
         };
@@ -320,7 +484,7 @@ sealed class NotesView : PageBase
     {
         _maximized = !_maximized;
         _leftHost.Visibility = _showList && !_maximized ? Visibility.Visible : Visibility.Collapsed;
-        _formatBar.Visibility = _maximized ? Visibility.Hidden : Visibility.Visible;
+        FitFooter();
         _maxBtn.Content = Ico.Make(_maximized ? "minimize" : "maximize", 13, K.Fg, 2.0);
         _maxBtn.ToolTip = _maximized ? "Recolher editor" : "Expandir editor";
         _edit.Focus();
@@ -330,7 +494,9 @@ sealed class NotesView : PageBase
     void RefreshList()
     {
         _list.Children.Clear();
-        foreach (var n in Svc.Notes.Items)
+        var found = Found().ToList();
+        if (found.Count == 0) _list.Children.Add(K.T("Nenhuma nota encontrada", 12, K.Label).M(11, 8, 0, 0));
+        foreach (var n in found)
         {
             var note = n;
             bool sel = note == _cur;
@@ -375,9 +541,10 @@ sealed class NotesView : PageBase
             doc.Blocks.Clear();
             foreach (var line in (n.Text ?? "").Replace("\r", "").Split('\n')) doc.Blocks.Add(new Paragraph(new Run(line)));
         }
+        MakeTitle(doc);
         _edit.Document = doc;
         _loading = false;
-        SyncHint(); SetSaved(true); UpdateCount(); SyncFmtState();
+        SyncHint(); SetSaved(true); SyncFmtState();
         if (_showList) RefreshList();
     }
 
@@ -419,12 +586,14 @@ sealed class NotesView : PageBase
         bool empty = d.Blocks.Count == 0 || d.Blocks.Count == 1 && d.Blocks.FirstBlock is Paragraph p && p.Inlines.Count == 0
                      || new TextRange(d.ContentStart, d.ContentEnd).Text.Trim().Length == 0 && !d.Blocks.OfType<List>().Any();
         _hint.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        if (empty) _hint.FontSize = d.Blocks.FirstBlock is Paragraph top && IsTitle(top) ? TitleSize : BodySize;
     }
 
     /// <summary>Nova nota com o cursor no editor (botão "Nova nota" e captura rápida por atalho global).</summary>
     public void NewNote()
     {
         if (_debounce.IsEnabled) { _debounce.Stop(); Persist(); }
+        Search(false);
         // não empilha notas vazias: reaproveita a vazia que já está no topo
         var top = Svc.Notes.Items.FirstOrDefault();
         var n = top != null && string.IsNullOrWhiteSpace(top.Text) && top == _cur ? top : Svc.Notes.Add();
@@ -436,13 +605,75 @@ sealed class NotesView : PageBase
         }, DispatcherPriority.Input);
     }
 
-    void Delete()
+    internal void Delete()
     {
         if (_cur == null) return;
-        _debounce.Stop();
+        if (_debounce.IsEnabled) { _debounce.Stop(); Persist(); }       // o que acabou de ser escrito volta junto no Desfazer
         Svc.Notes.Remove(_cur); _cur = null;
         if (Svc.Notes.Items.Count == 0) Svc.Notes.Add();
         Open(Svc.Notes.Items[0]);
+        bool offered = _undoBar.Visibility == Visibility.Visible;
+        SyncUndo();
+        if (!offered && _undoBar.Visibility == Visibility.Visible && Settings.Current.Animations) Motion.FadeIn(_undoBar, 0, 6);
+    }
+
+    internal void Undo()
+    {
+        if (_debounce.IsEnabled) { _debounce.Stop(); Persist(); }
+        bool keys = _undoBtn.IsKeyboardFocused;
+        if (Svc.Notes.Restore() is { } back) Open(back);
+        SyncUndo();
+        if (keys && !Offering) _edit.Focus();       // o botão some: o teclado não fica no vazio
+    }
+
+    internal bool Offering => _undoBar.Visibility == Visibility.Visible;
+    internal string Reading => new TextRange(_edit.Document.ContentStart, _edit.Document.ContentEnd).Text.Trim();
+    internal bool FormatInSight => _formatBar.Visibility == Visibility.Visible;
+
+    /// <summary>Só para as fotos: três notas de exemplo e a busca aberta. Nada é gravado.</summary>
+    internal void ShowSearch()
+    {
+        if (!Settings.Ephemeral) return;
+        foreach (string text in new[] { "Lista de compras\nCafé e pão", "Atalhos úteis\nCtrl+F busca", "Ideias para a ilha\nRefinar a animação do Mini Orb\nTestar o mixer com fones Bluetooth" }) Svc.Notes.Add().Text = text;
+        Open(Svc.Notes.Items[0]);
+        Search(true);
+        Query = "ilh";
+    }
+
+    /// <summary>Só para as fotos: uma nota de exemplo apagada. Nada é gravado.</summary>
+    internal void ShowUndo()
+    {
+        if (!Settings.Ephemeral) return;
+        var sample = Svc.Notes.Add();
+        sample.Text = "Lista de compras";
+        Open(sample);
+        Delete();
+    }
+
+    /// <summary>O tempo do Desfazer acabou.</summary>
+    void LetGo() { Svc.Notes.Forget(); SyncUndo(); }
+
+    void SyncUndo()
+    {
+        int gone = Svc.Notes.Gone;
+        _undoTimer.Stop();
+        _undoText.Text = gone > 1 ? $"{gone} notas apagadas" : "Nota apagada";
+        _undoBar.Visibility = gone > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (gone > 0 && _shown) _undoTimer.Start();
+        FitFooter();
+    }
+
+    /// <summary>Sem largura para os dois, a barra de formatação cede o lugar enquanto o Desfazer está à vista.</summary>
+    void FitFooter()
+    {
+        bool room = true;
+        if (Offering && _footer.ActualWidth > 0)
+        {
+            var any = new Size(double.PositiveInfinity, double.PositiveInfinity);
+            _undoBar.Measure(any); _format.Measure(any);
+            room = _footer.ActualWidth - _maxBtn.Width >= _format.DesiredSize.Width + 6 + _undoBar.DesiredSize.Width + 8;
+        }
+        _formatBar.Visibility = _maximized || !room ? Visibility.Hidden : Visibility.Visible;
     }
 
     void Export()

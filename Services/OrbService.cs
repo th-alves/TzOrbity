@@ -27,7 +27,16 @@ public enum OrbMood { None, Waking, Waiting, Hearing, Thinking, Working, Answeri
 /// <param name="FromAi">O texto foi escrito por uma IA, e a pessoa ainda não o viu inteiro.</param>
 /// <param name="Ask">Começou numa fala sem o chamado: no fim, só sai se a pessoa confirmar.</param>
 /// <param name="Confirm">Está completa, mas só sai com um clique ou um "envia".</param>
-public sealed record OrbPending(string Who, string Text, IReadOnlyList<string> Options, bool Formal = false, bool FromAi = false, bool Ask = false, bool Confirm = false);
+/// <param name="Exact">O nome escolhido numa lista: sem ele, o envio perguntaria "qual deles?" de novo.</param>
+/// <param name="Spoken">Pedida por voz: a mensagem aparece no balão, e some dali sem sair se ninguém responder.</param>
+/// <param name="Again">Já perguntou de novo uma vez, por não entender a resposta.</param>
+/// <param name="More">Um aviso a mais, embaixo da pergunta.</param>
+/// <param name="Edited">A pessoa está corrigindo o texto à mão: vale o que ela escrever.</param>
+public sealed record OrbPending(string Who, string Text, IReadOnlyList<string> Options, bool Formal = false, bool FromAi = false, bool Ask = false, bool Confirm = false,
+    string? Exact = null, bool Spoken = false, bool Again = false, string More = "", bool Edited = false);
+
+/// <summary>A mensagem no balão, no desenho do WhatsApp: esperando o sim, a caminho ou enviada.</summary>
+internal sealed record OrbLetter(string Who, string Text, ReplyStage Stage, string Note);
 
 /// <summary>
 /// "E aí, Orb": ouve uma lista fechada de frases (<see cref="OrbGrammar"/>) com o reconhecimento de fala do Windows,
@@ -69,6 +78,7 @@ public sealed class OrbService
     static readonly TimeSpan OpenLimit = TimeSpan.FromSeconds(25), LoadLimit = TimeSpan.FromSeconds(60);
     /// <summary>A escuta caiu: tenta logo, e vai espaçando.</summary>
     static readonly int[] RetrySeconds = { 1, 3, 10, 30 };
+    int _logged;        // o último erro que entrou no Diagnóstico; 0 = a escuta voltou
 
     readonly CaptureRequests _requests = new();
     readonly DispatcherTimer _awakeT = new(), _retryT = new(), _watchT = new() { Interval = TimeSpan.FromMilliseconds(200) };
@@ -84,6 +94,8 @@ public sealed class OrbService
     int _tries, _unsure;
 
     public bool Listening { get; private set; }
+    /// <summary>Atendendo sem o reconhecimento do Windows, que não tem o português: quem ouve é a fala livre.</summary>
+    public bool Unaided { get; private set; }
     public bool Requested => _requests.Wanted;
     /// <summary>Atendendo: aceita um pedido sem o chamado na frente.</summary>
     public bool Awake { get; private set; }
@@ -105,6 +117,8 @@ public sealed class OrbService
         }
     }
     string _heard = "";
+    /// <summary>Quando o último pedido foi um timer; nulo = foi outra coisa.</summary>
+    long? _timed;
     public (string Title, string Text) Reply { get; private set; } = ("", "");
     public string? Error { get; private set; }
     public SpeechFix Fix { get; private set; }
@@ -113,15 +127,38 @@ public sealed class OrbService
     internal Func<OrbCommand, Task<(string Title, string Text)>> Execute = OrbActions.RunAsync;
     /// <summary>A IA; o runner troca por uma que responde de mentira.</summary>
     internal Func<OrbAi> Ai = () => Svc.OrbAi;
+    /// <summary>Quem transforma a fala em texto pela internet, se a pessoa aceitou.</summary>
+    internal Func<OnlineEar> Online;
+    /// <summary>O ouvido que roda no PC. Quando existe, é ele quem ouve o chamado e os pedidos, no lugar do Windows.</summary>
+    internal readonly LocalEar Own = new();
+    /// <summary>Quem ouve de novo, pela internet, o que o ouvido próprio não entendeu (ver <see cref="BetterAsync"/>).</summary>
+    internal Func<OnlineEar> Beyond = () => Svc.OnlineEar;
+    /// <summary>Entende o chamado e a fala livre sem internet: não precisa de lição.</summary>
+    public bool Alone => Own.Ready || LocalEar.Here && !Own.Failed;
+    /// <summary>Há quem transcreva fala livre: o serviço da Microsoft ou a IA.</summary>
+    bool Transcribes => Online().Ready || Ai().Ready;
+    /// <summary>E devolve o texto, o que um nome ou uma mensagem ditada precisam.</summary>
+    bool Dictates => Online().Ready || Ai() is { Ready: true, Hears: true };
     /// <summary>Reconhece o chamado na voz do usuário, depois da lição.</summary>
     internal readonly CallEar Ear = new();
     /// <summary>Uma fala está com a IA.</summary>
     public bool Thinking => _ask != null;
     public OrbService()
     {
+        Online = () => Own.Ready ? Own : Svc.OnlineEar;
+        Own.Called = OnOwnCall;
+        Own.Lost = lost => CaptureRequests.Notify(() => OnMic(lost));
+        Own.Drafted = text => CaptureRequests.Notify(() => OnDraft(text));
+        _idleT.Tick += (_, _) => Unload();
+        Voicing.Starting = VoiceStarts;
+        Voicing.Ended = VoiceEnds;
+        Own.Scored = OnScore;
+        if (!Settings.Ephemeral) Own.Playing = SpeakerSound.Playing;
+        Own.Refused = (score, playing) => { if (!Settings.Ephemeral) Log.Write($"orb: chamado recusado (nota {score:0.0}, {(playing ? "com som no PC" : "no meio de uma fala")})"); };
+        Own.Matched = (gap, same) => { if (!Settings.Ephemeral) Log.Write($"orb: segunda passada, distância {gap:0.0}: {(same ? "vale" : gap >= LocalEar.IsLike ? "pergunta" : "longe")}"); };
         _earT.Tick += (_, _) => EarTick();
         // A pergunta venceu: a tela larga o "O que escrever para…" e os nomes.
-        _pendingT.Tick += (_, _) => { Pending = null; Changed?.Invoke(); };
+        _pendingT.Tick += (_, _) => { if (Awake && _pending is { Confirm: true, Spoken: true } late) Unsent(late); else { Pending = null; Changed?.Invoke(); } };
         _awakeT.Tick += (_, _) => Turn();
         Ear.Called = OnCalled;
         Ear.Stepped = OnLesson;
@@ -140,9 +177,12 @@ public sealed class OrbService
         Listening = Awake = true; _ = _requests.Request(true);
     }
     /// <summary>Harness (--orb-topic): a página sem conversa.</summary>
+    internal void FixtureAttentive() { Awake = true; OpenEar(); _earT.Stop(); }
     internal void FixtureTopics() => _turns.Clear();
     /// <summary>Harness: a pergunta de quem é, com nomes de mentira.</summary>
-    internal void Fixture(OrbPending pending) => Pending = pending;
+    internal void Fixture(OrbPending? pending) => Pending = pending;
+    /// <summary>Harness: a mensagem a caminho ou enviada, de mentira.</summary>
+    internal void Fixture(OrbLetter? letter, string title) => (_letter, _letterOf) = (letter, title);
     /// <summary>Harness (--orb-error preparando).</summary>
     internal void FixturePreparing() { Heard = ""; Reply = ("", ""); Listening = false; Preparing = Awake = true; _ = _requests.Request(true); }
 
@@ -178,7 +218,7 @@ public sealed class OrbService
     public bool Sending => _send is { IsCancellationRequested: false };
     public bool Busy => Thinking || _send != null;
     /// <summary>
-    /// Quanto uma mensagem pedida por voz espera antes de sair: o nome ou o texto podem ter sido mal ouvidos. O runner zera.
+    /// Quanto uma mensagem curta escrita pela IA, num pedido digitado, espera antes de sair. A pedida por voz espera o sim. O runner zera.
     /// </summary>
     internal static TimeSpan Grace = TimeSpan.FromSeconds(5);
     /// <summary>O WhatsApp encerrado pode levar quase um minuto para abrir.</summary>
@@ -232,23 +272,43 @@ public sealed class OrbService
     {
         text = text.Trim();
         if (text.Length == 0 || Busy) return;
-        if (Awake || Teaching) Rest();
+        if (Awake || Teaching)
+        {
+            var kept = Pending;      // "pode enviar" também pode ser escrito
+            Rest();
+            Pending = kept;
+        }
         StopGlide();
         Disarm();
         Unanswer();
         Heard = text;
+        var offer = Pending == null ? _offer : null;
+        _offer = null;
         try
         {
+            if (offer != null && OrbGrammar.Plain(text) is "nao" or "nao era isso") { Say("Orb", "Tudo bem. Escreva de outro jeito."); return; }
+            if (offer != null && Accepts(text)) { await DoAsync(offer); return; }
             if (await FollowAsync(text, true)) return;
             if (ReadMessage(text, Ai().Ready) is { } message) { await MessageAsync(message, true); return; }
-            if ((_grammar ??= Build()).Resolve(text) is { } hit) { await DoAsync(hit.Command); return; }
-            if (_grammar.ResolveAll(text) is { } all) { await AllAsync(all, true); return; }
+            if (OrbGrammar.Farewell(text)) { Say(OrbGrammar.Goodbye(text), ""); return; }
+            if ((_grammar ??= Build()).Understand(text) is { } all) { await (all.Count == 1 ? DoAsync(all[0]) : AllAsync(all, true)); return; }
             if (Ai().Ready) { await AskAsync(text, null); return; }
-            Say("Ainda não entendo isso", "Com uma IA ligada na página \"E aí, Orb\" das Configurações, você pede do seu jeito. Há opções grátis.");
+            // "Avisa a Maria que…" é um jeito mais solto de pedir: a mensagem aparece inteira e só sai com o sim.
+            if (WhatsApp.Relay(text) is { } relay) { await MessageAsync(relay, true, ask: true); return; }
+            if (_grammar.Nearly(text) is { } near && OrbSense.Say(near) is { Length: > 0 } said)
+            {
+                _offer = near;
+                Say($"Você quis dizer \"{said}\"?", "Responda \"sim\" para eu fazer, ou escreva de outro jeito.");
+                return;
+            }
+            Say("Ainda não entendo isso", "Com uma IA ligada na página \"Orb\" das Configurações, você pede do seu jeito. Há opções grátis.");
         }
         catch (OperationCanceledException) { }      // desistiu enquanto a IA escrevia: o aviso já foi dado
         catch (Exception e) { Log.Write(e); Say("Não consegui fazer isso", ""); }
     }
+
+    /// <summary>O que ele perguntou se era o pedido ("Você quis dizer…?"). Só um "sim" na frase seguinte o faz.</summary>
+    OrbCommand? _offer;
 
     /// <summary>Uma frase da lista, escrita.</summary>
     async Task DoAsync(OrbCommand asked)
@@ -315,8 +375,22 @@ public sealed class OrbService
         Pending = null;
         if (p.Confirm)
         {
-            if (!Agrees(text)) return false;
-            await MessageAsync(new(OrbVerb.Message, Arg: p.Who, Text: p.Text, Formal: p.Formal), typed, sure: true);
+            var answer = OrbGrammar.Answer(text);
+            var asked = (_grammar ??= Build()).Resolve(text)?.Command;
+            if (answer == OrbConsent.No || asked is { Verb: OrbVerb.Cancel or OrbVerb.Dismiss }) { Say("Envio cancelado", "Nada foi enviado."); return true; }
+            if (answer == OrbConsent.Yes && (typed || !_noisy || OrbGrammar.Sends(text))) { await SendAsync(p, typed); return true; }
+            // Corrigir: dita de novo, para a mesma pessoa.
+            if (answer == OrbConsent.Fix) { await MessageAsync(new(OrbVerb.Message, Arg: p.Who, Formal: p.Formal), typed, p.Exact); return true; }
+            if (typed || answer == OrbConsent.None && asked is { Verb: not (OrbVerb.Message or OrbVerb.Wake or OrbVerb.Yes) }) return false;       // pediu outra coisa: a mensagem não sai
+            if (p.Again) { Unsent(p); return true; }
+            Pending = p with { Again = asked?.Verb != OrbVerb.Wake };
+            AskToSend();
+            return true;
+        }
+        if (p.Edited)
+        {
+            if ((_grammar ??= Build()).Resolve(text) is { Command.Verb: OrbVerb.Cancel or OrbVerb.Dismiss }) return false;
+            await MessageAsync(new(OrbVerb.Message, Arg: p.Who, Text: text, Formal: p.Formal), typed, p.Exact);
             return true;
         }
         bool known = (_grammar ??= Build()).Resolve(text) is { } hit && (hit.Command.Verb is OrbVerb.Cancel or OrbVerb.Dismiss || p.Text.Length > 0 || p.Who.Length == 0);
@@ -326,7 +400,7 @@ public sealed class OrbService
         else
         {
             var written = await ComposeAsync(p, text);
-            await MessageAsync(written, typed, null, written.Text != text, p.Ask && !typed);
+            await MessageAsync(written, typed, p.Exact, written.Text != text, p.Ask && !typed);
         }
         return true;
     }
@@ -338,21 +412,83 @@ public sealed class OrbService
     static bool Agrees(string text) => OrbGrammar.Plain(text) is "sim" or "envia" or "envie" or "enviar" or "pode enviar" or "pode mandar" or "manda" or "mande" or "mandar"
         or "pode" or "confirma" or "confirmo" or "confirmar" or "ok" or "isso";
 
+    /// <summary>O sim a "Você quis dizer…?".</summary>
+    static bool Accepts(string text) => Agrees(text) || OrbGrammar.Plain(text) is "isso mesmo" or "isso ai" or "era isso" or "e isso" or "sim isso" or "pode ser" or "faz" or "faca" or "sim por favor" or "sim pode" or "claro";
+
     /// <summary>O clique em "Enviar" na mensagem que esperava o sim da pessoa.</summary>
     public async Task ConfirmAsync()
     {
-        if (Busy || Pending is not { Confirm: true } p) return;
-        Pending = null;
-        Unanswer();
+        if (_send != null || Pending is not { Confirm: true } p) return;
+        Settle();
         Heard = "Enviar";
-        await MessageAsync(new(OrbVerb.Message, Arg: p.Who, Text: p.Text, Formal: p.Formal), true, sure: true);
+        await SendAsync(p, !Awake);
     }
+
+    Task SendAsync(OrbPending p, bool typed) => MessageAsync(new(OrbVerb.Message, Arg: p.Who, Text: p.Text, Formal: p.Formal), typed, p.Exact, sure: true, letter: p.Spoken);
+
+    /// <summary>Responderam com um clique: quem ouvia a resposta para.</summary>
+    void Settle()
+    {
+        Pending = null;
+        Voicing.Hush();
+        CloseEar();
+        Disarm();
+        Unanswer();
+    }
+
+    /// <summary>"Corrigir": devolve o texto para a pessoa mexer nele na ilha; o que ela mandar dali é o que vale.</summary>
+    public string? Amend()
+    {
+        if (_send != null || Pending is not { Confirm: true } p) return null;
+        Settle();
+        if (Awake) Rest();
+        Pending = p with { Text = "", Confirm = false, Ask = false, Spoken = false, Edited = true, More = "" };
+        Say($"O que escrever para {p.Who}?", "Corrija o texto e aperte Enter.");
+        return p.Text;
+    }
+
+    /// <summary>Tinha som saindo do PC quando perguntou: um "sim" solto pode ser do vídeo.</summary>
+    bool _noisy;
+    /// <summary>Quanto a mensagem espera o clique, quando não dá para aceitar a resposta falada.</summary>
+    static readonly TimeSpan ClickWait = TimeSpan.FromSeconds(25);
+
+    /// <summary>
+    /// A mensagem na tela e a pergunta, com o ouvido aberto para a resposta. De quem falou sem o chamado só vale o clique, ou chamar: o "sim"
+    /// também seria da TV.
+    /// </summary>
+    void AskToSend()
+    {
+        if (Pending is not { Confirm: true } p) return;
+        string title = $"Posso enviar para {WhatsApp.Short(p.Who, 40)}?";
+        _noisy = Own.Ready && Own.Playing();
+        if (Awake && !p.Ask) { Attend(title, p.Text); return; }
+        CloseEar();
+        Disarm();
+        _lastWord = true;
+        Say(title, p.Text);
+        if (Awake) Wait(ClickWait);
+    }
+
+    /// <summary>Ninguém respondeu: a mensagem não sai, e isso é dito.</summary>
+    void Unsent(OrbPending p)
+    {
+        Settle();
+        _lastWord = true;
+        Say($"Não enviei para {WhatsApp.Short(p.Who, 40)}", p.Again ? "Não entendi a resposta. Peça de novo quando quiser." : "Fiquei sem resposta. Peça de novo quando quiser.");
+    }
+
+    OrbLetter? _letter;
+    string _letterOf = "";
+    /// <summary>A mensagem que o balão mostra agora. Depois do sim, vale enquanto o assunto for ela.</summary>
+    internal OrbLetter? Letter => Pending is { Confirm: true, Spoken: true } p
+        ? new(p.Who, p.Text, ReplyStage.Confirm, (p.Again ? "Não entendi. " : "") + (p.Ask ? "Ouvi isto sem você me chamar. Foi você?" : _noisy ? "Diga \"pode enviar\" ou \"cancelar\"." : "Diga \"sim\", \"corrigir\" ou \"cancelar\".")
+            + (p.More.Length > 0 ? " " + p.More : ""))
+        : _letter is { } sent && Reply.Title == _letterOf && !Attentive ? sent : null;
 
     public void Refuse()
     {
         if (Pending is not { Confirm: true }) return;
-        Pending = null;
-        Unanswer();
+        Settle();
         Say("Envio cancelado", "Nada foi enviado.");
     }
 
@@ -392,8 +528,9 @@ public sealed class OrbService
     /// <summary>Manda a mensagem, ou pergunta o que falta. Avisa sozinha cada passo; devolve a última resposta.</summary>
     /// <param name="ai">Quem escolheu mandar, ou escreveu o texto, foi uma IA. Um texto colado no pedido pode tê-la convencido.</param>
     /// <param name="ask">Dita sem o chamado (a TV, um áudio tocando perto): só sai se a pessoa confirmar.</param>
-    /// <param name="sure">A pessoa já viu a mensagem inteira e confirmou.</param>
-    async Task<(string Title, string Text)> MessageAsync(OrbCommand c, bool typed, string? exact = null, bool ai = false, bool ask = false, bool sure = false)
+    /// <param name="sure">A pessoa já viu a mensagem inteira e confirmou: sai exatamente o que ela viu.</param>
+    /// <param name="letter">O balão acompanha o envio.</param>
+    async Task<(string Title, string Text)> MessageAsync(OrbCommand c, bool typed, string? exact = null, bool ai = false, bool ask = false, bool sure = false, bool letter = false)
     {
         (string, string) Tell(string title, string said) { Say(title, said); return (title, said); }
         c = c with { Arg = Outside.Line(c.Arg), Text = Outside.Body(c.Text, 4000) };
@@ -402,32 +539,45 @@ public sealed class OrbService
         if (!typed && who == who.ToLowerInvariant()) who = System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(who);
         bool formal = c.Formal || OrbText.WantsFormal(Heard);
         if (!formal) text = OrbText.Style(text);
+        if (sure) text = c.Text;
         if (_send != null) return Tell("Ainda estou enviando a anterior", "Tente de novo em instantes.");
         if (who.Length == 0 || text.Length == 0)
         {
-            Pending = new(who, text, Array.Empty<string>(), formal, ai || ask, ask);
+            Pending = new(who, text, Array.Empty<string>(), formal, ai || ask, ask, Exact: exact);
             var asked = who.Length == 0 ? Tell("Para quem?", (ai || ask) && text.Length > 0 ? $"\"{Seen(text)}\"" : "O nome como está no seu WhatsApp.")
-                : Tell($"O que escrever para {who}?", typed || Ai() is { Ready: true, Hears: true } ? "" : "Escreva na ilha e aperte Enter. Para ditar o texto, ligue uma IA grátis nas Configurações.");
+                : Tell($"O que escrever para {who}?", typed || Dictates ? "" : "Escreva na ilha e aperte Enter. Para ditar o texto, ligue a fala livre nas Configurações.");
             if (!typed && !ask) Listen();        // de quem falou sem o chamado, a próxima frase também seria da TV
             return asked;
         }
-        // Um pedido comprido costuma ser um texto colado, e ordens dentro dele podem ter virado esta mensagem.
-        if (!sure && (ask || ai && typed && (Heard.Length > Glance || Heard.Contains('\n') || text.Length > Glance)))
+        // Cortar sem avisar mandaria meia mensagem.
+        if (text.Length > WhatsApp.MaxText) return Tell("Mensagem longa demais", $"Ela tem {text.Length} letras, e cabem {WhatsApp.MaxText}. Nada foi enviado.");
+        // Falada, sempre pergunta: o nome ou o texto podem ter sido mal ouvidos.
+        if (!typed && !sure)
         {
-            Pending = new(who, text, Array.Empty<string>(), formal, Confirm: true);
-            var asked = Tell($"Enviar para {who}?", text);
-            if (!typed) IslandWindow.Instance?.OpenPage("orb");      // o texto inteiro e os botões estão lá
-            return asked;
+            Pending = new(who, text, Array.Empty<string>(), formal, Ask: ask, Confirm: true, Exact: exact, Spoken: true);
+            // Com a IA no meio de vários pedidos, o ouvido só abre depois deles: abri-lo agora os cancelaria.
+            if (Thinking) Say($"Posso enviar para {WhatsApp.Short(who, 40)}?", text); else AskToSend();
+            IslandWindow.Instance?.ReadLetter(text);
+            return Reply;
         }
-        using var send = _send = new CancellationTokenSource();
+        // Um pedido comprido costuma ser um texto colado, e ordens dentro dele podem ter virado esta mensagem.
+        if (!sure && (ask || ai && (Heard.Length > Glance || Heard.Contains('\n') || text.Length > Glance)))
+        {
+            Pending = new(who, text, Array.Empty<string>(), formal, Confirm: true, Exact: exact);
+            return Tell($"Enviar para {who}?", text);
+        }
+        // O prazo é a última garantia: sem ele, um WhatsApp travado deixaria o Orb ocupado até fechar a ilha.
+        using var late = new CancellationTokenSource(SendLimit + Grace + TimeSpan.FromSeconds(20));
+        using var send = _send = CancellationTokenSource.CreateLinkedTokenSource(late.Token);
         var turn = _turns.Count > 0 ? _turns[^1] : AddTurn("");
         (string Title, string Text) reply;
         try
         {
-            if (!sure && (!typed || ai) && Grace > TimeSpan.Zero)
+            // O prazo de quem atende conta do envio: o de antes acabaria no meio dele, e o cancelaria.
+            if (Awake) Wait(SendLimit + TimeSpan.FromSeconds(25));
+            if (!sure && ai && Grace > TimeSpan.Zero)
             {
-                if (!typed) Wait(SendLimit);
-                string quote = $"\"{Seen(text)}\"{(text.Contains('\n') ? "\n" : " ")}{(typed ? "Toque no X para desistir." : "Diga \"cancelar\" para desistir.")}";
+                string quote = $"\"{Seen(text)}\"{(text.Contains('\n') ? "\n" : " ")}Toque no X para desistir.";
                 int left = (int)Math.Ceiling(Grace.TotalSeconds);
                 Say($"Enviando para {who} em {left} s", quote);
                 for (var rest = Grace; rest > TimeSpan.Zero; rest -= TimeSpan.FromSeconds(1))
@@ -436,15 +586,18 @@ public sealed class OrbService
                     await Task.Delay(rest < TimeSpan.FromSeconds(1) ? rest : TimeSpan.FromSeconds(1), send.Token);
                 }
             }
+            if (letter) (_letter, _letterOf) = (new(who, text, ReplyStage.Sending, ""), "Enviando para " + who);
             Say("Enviando para " + who, WhatsApp.Running() ? $"\"{WhatsApp.Short(text, 120)}\"" : "O WhatsApp está fechado. Vou abrir primeiro, pode levar um minuto.");
             var (found, title, said) = await WhatsApp.SendAsync(who, text, exact, send.Token);
             if (found.Pick == WhatsAppPick.Several && !send.IsCancellationRequested) Pending = new(who, text, found.Rows.Distinct().Take(8).ToList(), formal);
             turn.Sent |= found.Pick == WhatsAppPick.Sent;
-            reply = (title, said);
+            // Quem desistiu foi o relógio, e não a pessoa.
+            reply = found.Pick == WhatsAppPick.Cancelled && late.IsCancellationRequested ? ("O WhatsApp não respondeu", "Nada foi enviado. Tente de novo.") : (title, said);
         }
         catch (OperationCanceledException) { reply = ("Envio cancelado", "Nada foi enviado."); }
         finally { _send = null; }
         if (Awake) Wait(NextWait);
+        (_letter, _letterOf) = (letter && turn.Sent ? new OrbLetter(who, text, ReplyStage.Sent, reply.Title.Replace("Mensagem enviada", "Enviada")) : null, reply.Title);
         Say(reply.Title, reply.Text);
         if (!typed && Pending != null)
         {
@@ -464,21 +617,22 @@ public sealed class OrbService
     /// <summary>O Orb perguntou algo por voz: a próxima fala é a resposta. Sem quem transcreva, a pessoa escreve na ilha.</summary>
     void Listen()
     {
-        if (Awake && Ai() is { Ready: true, Hears: true }) { OpenEar(); Changed?.Invoke(); return; }
+        if (Awake && Dictates) { OpenEar(); Changed?.Invoke(); return; }
         IslandWindow.Instance?.OpenOrb();
-        if (!Awake || Ai().Ready) return;
+        if (!Awake || Transcribes) return;
         // Um nome dá para ouvir. O texto não: o microfone sai de cena para um ruído não apagar o que está sendo escrito.
         if (Pending is { Who.Length: 0 }) { _unsure = 0; OpenEar(); Sync(); Changed?.Invoke(); }
         else Rest();
     }
 
     /// <summary>
-    /// "Qual Maria?" dito por voz: ouve a resposta direta, como nas outras perguntas. A escuta breve de depois não vale
-    /// como resposta.
+    /// "Qual Maria?" ou "Posso enviar?" por voz: ouve a resposta direta, como nas outras perguntas. A escuta breve de depois
+    /// não vale como resposta.
     /// </summary>
     void HearChoice()
     {
-        if (!Awake || Pending is not { Options.Count: > 0 } || Ai() is not { Ready: true, Hears: true }) return;
+        if (Pending is { Confirm: true }) { AskToSend(); return; }
+        if (!Awake || Pending is not { Options.Count: > 0 } || !Dictates) return;
         OpenEar();
         Changed?.Invoke();
     }
@@ -492,8 +646,70 @@ public sealed class OrbService
         _attached = true;
         Settings.ChangedKind += OnSettings;
         Svc.Contacts.Changed += Sync;
-        if (Settings.Current.IsOn("orb")) { _ = PrepareAsync(); _ = LoadAppsAsync(); }
+        _online = Online().Ready;
+        if (Settings.Current.IsOn("orb"))
+        {
+            if (!LocalEar.Here) _ = PrepareAsync();
+            _ = LoadAppsAsync();
+        }
         Sync();
+    }
+
+    bool _asked;
+    /// <summary>Sem ninguém falar com ele por este tempo, o ouvido próprio devolve a memória. Só sem "Escutar sempre".</summary>
+    readonly DispatcherTimer _idleT = new() { Interval = TimeSpan.FromMinutes(15) };
+
+    /// <summary>Uns 200 MB que ninguém está usando. O próximo pedido carrega de novo.</summary>
+    internal void Unload()
+    {
+        _idleT.Stop();
+        if (!_asked || Requested) return;
+        _asked = false;
+        Own.Unload();
+        _online = Online().Ready;
+        Changed?.Invoke();
+    }
+
+    /// <summary>O microfone não abriu, ou voltou. Sem este aviso, a ilha diria "Pode falar" sem ouvir ninguém.</summary>
+    void OnMic(bool lost)
+    {
+        if (!lost)
+        {
+            if (Error == NoMic.Message) { (Error, Fix) = (null, SpeechFix.None); Changed?.Invoke(); }
+            return;
+        }
+        if (!Own.Down || !Requested) return;
+        (Error, Fix) = NoMic;
+        bool waiting = Awake;
+        Drop();
+        if (waiting) { Heard = ""; Say("Não consegui ouvir", NoMic.Message); }
+        Sync();
+        Changed?.Invoke();
+    }
+    static readonly (string Message, SpeechFix Fix) NoMic = ("Nenhum microfone disponível. Confira se ele está conectado e liberado para os aplicativos.", SpeechFix.Microphone);
+
+    /// <summary>O que já deu para entender, com a pessoa ainda falando: ela vê na hora se foi ouvida.</summary>
+    internal void OnDraft(string text)
+    {
+        if (!Attentive || !Speaking || Brief) return;      // sem o chamado, pode ser a TV
+        Draft = WhatsApp.Short(OrbText.Own(text), 110);
+        Changed?.Invoke();
+    }
+    /// <summary>O que já foi entendido da fala em andamento; vazio = nada ainda.</summary>
+    public string Draft { get; private set; } = "";
+
+    /// <summary>Carrega o ouvido próprio, se esta versão o traz. Se ele não abrir, quem ouve é o Windows.</summary>
+    async Task LoadOwnAsync()
+    {
+        _asked = true;
+        if (!await Own.LoadAsync()) return;
+        CaptureRequests.Notify(() =>
+        {
+            if (!_attached) { Own.Unload(); return; }
+            _online = true;
+            if (Requested && !Unaided) _ = StartAsync();
+            Sync();
+        });
     }
 
     /// <summary>Os nomes dos programas entram na lista de frases quando o Windows os devolve.</summary>
@@ -507,7 +723,35 @@ public sealed class OrbService
         catch (Exception e) { Log.Write(e); }
     }
 
-    void OnSettings(SettingsChange kind) => Sync();
+    /// <summary>As frases que o ouvido próprio procura. <paramref name="known"/> é só dele: é usado fora da thread da ilha.</summary>
+    void Teach(OrbGrammar known)
+    {
+        Own.Know(known.Words(), known.Spelled());
+        // A despedida está completa, mas pode ser só o começo ("obrigado, agora abre o Spotify"). Numa mensagem ditada ela é texto.
+        Own.Patience = text => Own.Confirming && OrbGrammar.Answer(text) != OrbConsent.None ? 900 : !Own.Dictating && OrbGrammar.Farewell(text) ? 900 : known.Patience(text);
+        Own.Shuts = said => known.Quits(said) is { Length: > 0 };
+        Own.Least = said => known.Quits(said) is { } name ? Shuts(name) : LocalEar.IsSame;
+        // O nome mais curto que o Orb entende: é ele que aparece na conversa.
+        var asks = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
+        string Ask(string app) => asks.GetOrAdd(app, a => OrbGrammar.AppNames(a).Select(n => "fecha o " + n).Where(p => known.Quits(p) == a).OrderBy(p => p.Length).FirstOrDefault() ?? "");
+        Own.Closing = bare => OrbGrammar.Closing(Opened(), bare).Select(w => (w.Key, Ask: Ask(w.Value))).Where(w => w.Ask.Length > 0).ToDictionary(w => w.Key, w => w.Ask);
+        Own.Writes = text => WhatsApp.Read(text, false) is { Text.Length: > 0 } || WhatsApp.Relay(text) != null;
+        Own.Makes = text => OrbGrammar.Plain(text) is "sim" or "nao" || OrbGrammar.Farewell(text) || known.Heard(text) != null || known.Understand(text) is { Count: > 0 };
+    }
+
+    bool _online;
+    void OnSettings(SettingsChange kind)
+    {
+        // Ligaram ou desligaram a fala livre: a escuta que dependia dela recomeça.
+        if (Online().Ready is var online && online != _online)
+        {
+            _online = online;
+            if (online && Fix == SpeechFix.InstallLanguage) (Error, Fix) = (null, SpeechFix.None);
+            if (!online) Online().Close();
+            if (!online && Unaided) { _ = StartAsync(); return; }
+        }
+        Sync();
+    }
 
     /// <summary>PC bloqueado ou suspenso: ninguém está na frente da ilha para pedir nada.</summary>
     public void Sleep(bool asleep)
@@ -522,13 +766,16 @@ public sealed class OrbService
     /// <summary>Larga o que estava fazendo, sem mexer no microfone.</summary>
     void Drop()
     {
+        Voicing.Hush();
         StopGlide();
         Abort();
         _awakeT.Stop();
         CloseEar();
-        Awake = _opening = _leaving = false;
+        Awake = _opening = _leaving = _wary = false;
         _unsure = 0;
         _guess = null;
+        Own.Choosing = false;
+        if (_pending is { Confirm: true, Spoken: true }) Pending = null;       // saiu da tela: um "sim" de depois não a manda
         if (Teaching) { Teaching = false; Ear.EndLesson(); _awakeT.Stop(); _teachT.Stop(); }
     }
 
@@ -538,6 +785,8 @@ public sealed class OrbService
     public bool Teaching { get; private set; }
     /// <summary>Já aprendeu a voz de quem usa.</summary>
     public bool Knows => Ear.Knows;
+    /// <summary>Há uma voz guardada que não serve: as gravações da lição saíram diferentes demais.</summary>
+    public bool Muddled => Ear.Kept && !Ear.Knows;
     readonly DispatcherTimer _teachT = new() { Interval = TimeSpan.FromMilliseconds(50) };
     static readonly TimeSpan LessonWait = TimeSpan.FromSeconds(20);
 
@@ -551,13 +800,16 @@ public sealed class OrbService
         Pending = null;
         Heard = "";
         Teaching = true;
+        _understood = 0;
         Ear.Teach();
+        Log.Write("orb: lição da voz começou (os chamados esperam ela acabar)");
         if (!_teachTicks) { _teachTicks = true; _teachT.Tick += (_, _) => TeachTick(); }
         _teachT.Start();
         Sync();
         Ask("");
     }
     bool _teachTicks, _teachSpoke;
+    int _understood;        // quantos chamados da lição o próprio Windows entendeu
 
     void TeachTick()
     {
@@ -574,8 +826,8 @@ public sealed class OrbService
     {
         var (kept, told, _) = Ear.Progress;
         Reply = kept < CallLesson.Calls
-            ? ("Diga \"E aí, Orb\"", why.Length > 0 ? why : $"{kept + 1} de {CallLesson.Calls}. " + (kept == 0 ? "Do seu jeito, como quando você me chama." : kept == 3 ? "Agora um pouco mais longe, ou mais baixo." : "De novo."))
-            : ($"Agora diga: \"{CallLesson.Others[Math.Min(told, CallLesson.Others.Length - 1)]}\"", $"{told + 1} de {CallLesson.Others.Length}. Para eu não confundir com o chamado.");
+            ? ($"Diga \"{OrbText.Lesson}\"", why.Length > 0 ? why : $"{kept + 1} de {CallLesson.Calls}. " + (kept == 0 ? "Do seu jeito, como quando você me chama." : kept == 3 ? "Agora um pouco mais longe, ou mais baixo." : "De novo."))
+            : ($"Agora diga: \"{CallLesson.Others[Math.Min(told, CallLesson.Others.Length - 1)]}\"", why.Length > 0 ? why : $"{told + 1} de {CallLesson.Others.Length}. Para eu não confundir com o chamado.");
         Wait(LessonWait);
         Changed?.Invoke();
         Hub.Preview(new InboxItem { Source = "Orb", Title = Reply.Title, Text = Reply.Text, Action = "orb" });
@@ -590,10 +842,22 @@ public sealed class OrbService
         if (step == LessonStep.Done)
         {
             var profile = Ear.EndLesson();
+            if (profile is not { Steady: true })
+            {
+                Log.Write($"orb: a lição não serviu: gravações diferentes demais (o Windows entendeu {_understood} chamados)");
+                // A lição é uma ajuda a mais. Quem o Windows já entende não precisa dela, e insistir só cansaria.
+                if (_understood >= CallLesson.Calls / 2)
+                {
+                    StopTeaching("Já entendo o seu chamado", Settings.Current.OrbAlways ? $"Não precisa me ensinar. Diga \"{OrbText.Call}\" e faça o pedido." : "Não precisa me ensinar. Ligue \"Escutar sempre\" para eu ouvir o chamado.");
+                    return;
+                }
+                StopTeaching("Não consegui aprender a sua voz", "Havia barulho, ou o microfone está fraco. Tente mais perto do microfone, com a sala quieta. Enquanto isso, atendo ao chamado normalmente.");
+                return;
+            }
             Ear.Profile = profile;
             Ear.Save();
             Log.Write($"orb: voz ensinada (sozinha até {profile?.Strict:0.00}, com o Windows até {profile?.Loose:0.00})");
-            StopTeaching("Pronto, já conheço o seu chamado", Settings.Current.OrbAlways ? "Diga \"E aí, Orb\" e faça o pedido." : "Ligue \"Escutar sempre\" para eu ouvir o chamado.");
+            StopTeaching("Pronto, já conheço o seu chamado", Settings.Current.OrbAlways ? $"Diga \"{OrbText.Lesson}\" e faça o pedido." : "Ligue \"Escutar sempre\" para eu ouvir o chamado.");
             Taught?.Invoke(true);
             return;
         }
@@ -601,8 +865,9 @@ public sealed class OrbService
         Ask(step switch
         {
             LessonStep.Short => "Foi curtinho. Diga a frase inteira.",
-            LessonStep.Long => "Foi comprido. Só \"E aí, Orb\", com uma pausa depois.",
+            LessonStep.Long => $"Foi comprido. Só \"{OrbText.Lesson}\", com uma pausa depois.",
             LessonStep.Odd => "Essa saiu bem diferente das outras. Mais uma vez?",
+            LessonStep.Call => "Esse foi o chamado. Agora preciso desta outra frase.",
             _ => ""
         });
     }
@@ -626,7 +891,6 @@ public sealed class OrbService
     {
         Ear.Profile = null;
         Ear.Save();
-        if (Listening) _ = StartAsync();        // sem ela, o chamado perde o peso maior
         SyncWatch();
         Changed?.Invoke();
     }
@@ -642,10 +906,87 @@ public sealed class OrbService
         Greet("Pode falar");
     }
 
+    /// <summary>O ouvido próprio reconheceu o chamado.</summary>
+    internal void OnOwnCall(double score)
+    {
+        bool cut = Voicing.Aloud;
+        if (cut) Voicing.Hush();
+        if (Teaching || !Requested || Awake && !Answering && !cut) return;
+        bool sure = score >= LocalEar.IsSure;
+        Log.Write($"orb: chamado (nota {score:0.0}{(sure ? "" : ", incerto")}, {Own.CallMs} ms)");
+        Woken(sure);
+    }
+
+    internal void Woken(bool sure)
+    {
+        if (sure) { Greet("Pode falar"); return; }
+        Greet("Me chamou?", true);
+        _wary = true;
+    }
+
+    /// <summary>
+    /// A conversa abriu num chamado incerto: o pedido vira pergunta, e só um "sim" ou a repetição o faz. Pode ter sido a sala.
+    /// </summary>
+    /// <summary>
+    /// "Fecha o jato" com o ChatGPT aberto é o ChatGPT: estar aberto já diz muito, e basta um som parecido. Fechado, ou sem nome, pergunta.
+    /// </summary>
+    internal static Func<string, bool> IsOpen = name => name.Length > 0 && AppCatalog.Find(AppCatalog.LoadAsync().GetAwaiter().GetResult(), name) is { } app && AppWindows.All().Any(w => AppWindows.Belongs(w, app));
+
+    /// <summary>Os programas com janela aberta. Só para reconhecer o nome aqui no PC: nunca vai para a IA nem para o registro.</summary>
+    internal static Func<IReadOnlyList<string>> Opened = () =>
+    {
+        try
+        {
+            var windows = AppWindows.All();
+            return AppCatalog.LoadAsync().GetAwaiter().GetResult().Where(a => windows.Any(w => AppWindows.Belongs(w, a))).Select(a => a.Name).Distinct().ToList();
+        }
+        catch (Exception e) { Log.Write(e); return []; }
+    };
+
+    /// <summary>"Esse aplicativo" é o da frente na hora do pedido: até o "sim", outro pode ter tomado o lugar.</summary>
+    static (OrbCommand Command, string Said) Aimed(OrbCommand c) =>
+        c is { Verb: OrbVerb.Quit, Arg: "", Text: "" } && AppWindows.Front() is { } front ? (c with { Text = front.Handle.ToInt64().ToString() }, "fechar " + WhatsApp.Short(front.Name, 40)) : (c, OrbSense.Say(c));
+
+    static double Shuts(string name)
+    {
+        try
+        {
+            if (IsOpen(name)) return -6;
+        }
+        catch (Exception e) { Log.Write(e); }
+        return double.PositiveInfinity;
+    }
+
+    /// <param name="unsure">Dito sem o chamado: fechar a janela da frente ("fecha o aplicativo") pode ter sido para outra pessoa.</param>
+    bool Doubted(IReadOnlyList<OrbCommand> asked, bool unsure)
+    {
+        if (!_wary && !(unsure && asked.Any(c => c is { Verb: OrbVerb.Quit, Arg: "" })) || asked.All(c => c.Verb is OrbVerb.Wake or OrbVerb.Yes or OrbVerb.Cancel or OrbVerb.Dismiss or OrbVerb.Stop)) return false;
+        var (one, said) = asked.Count == 1 ? Aimed(asked[0]) : (asked[0], "");
+        _ask = null;
+        _wary = false;
+        _offer = said.Length > 0 ? one : null;
+        Heard = "";
+        if (said.Length > 0) Attend($"Foi \"{said}\"?", "Diga \"sim\" ou repita o pedido."); else Attend("Me chamou?", "Repita o pedido.");
+        return true;
+    }
+
+    long _scoresAt = Environment.TickCount64;
+    int _scores;
+    double _topScore = double.NegativeInfinity;
+    /// <summary>Quantas falas foram conferidas e a mais parecida com o chamado, a cada 5 minutos: sem as palavras.</summary>
+    void OnScore(double score, int ms) => CaptureRequests.Notify(() =>
+    {
+        if (score < LocalEar.IsCall) (_scores, _topScore) = (_scores + 1, Math.Max(_topScore, score));
+        if (score is < LocalEar.IsCall and > LocalEar.IsNear - 2) Log.Write($"orb: quase um chamado (nota {score:0.0}, {ms} ms)");
+        if (Environment.TickCount64 - _scoresAt < 300_000 || _scores == 0) return;
+        Log.Write($"orb: {_scores} falas conferidas sem chamado, a mais parecida com nota {_topScore:0.0}");
+        (_scoresAt, _scores, _topScore) = (Environment.TickCount64, 0, double.NegativeInfinity);
+    });
+
     /// <summary>Chamou de novo com "Para quem?" no ar: pode ser outro pedido, e a lista de nomes não o ouviria.</summary>
     void DropWho()
     {
-        if (Pending is not { Who.Length: 0, Confirm: false } || Ai().Ready) return;
+        if (Pending is not { Who.Length: 0, Confirm: false } || Transcribes) return;
         Pending = null;
         Sync();
     }
@@ -655,6 +996,7 @@ public sealed class OrbService
         _calledAt = Environment.TickCount64;
         _unsure = 0;
         _guess = null;
+        _wary = false;
         DropWho();
         var (said, far) = Ear.Best;
         _maybe = said != null && Ear.Profile is { } p && far <= p.Loose && far > p.Strict * .6 ? said : null;
@@ -678,8 +1020,10 @@ public sealed class OrbService
     {
         var s = Settings.Current;
         if (!s.IsOn("orb")) Drop();
+        // São uns 200 MB: sem "Escutar sempre", só quando alguém falar com ele.
+        else if (_attached && !_asked && LocalEar.Here && !Settings.Ephemeral && (s.OrbAlways || Awake)) _ = LoadOwnAsync();
         // Na lição quem ouve é só o ouvido do chamado.
-        if (Teaching) { Ear.Run(true); return; }
+        if (Teaching) { Own.Run(false); Ear.Run(true); return; }
         bool wanted = s.IsOn("orb") && !_asleep && (Awake || (s.OrbAlways && _attached));
         if (!wanted)
         {
@@ -687,23 +1031,32 @@ public sealed class OrbService
             if (_grammarOf == NamesOnly) { _grammar = null; _grammarOf = ""; }      // a lista de nomes não responde a um pedido escrito
             if (Requested) _ = StopAsync();
         }
-        // As frases vêm das seções, dos atalhos e das rotinas: mudou um deles, a lista é outra.
+        // As frases vêm das seções e dos atalhos: mudou um deles, a lista é outra.
         else if (!Requested || (Listening && _grammarOf != Expected())) _ = StartAsync();
         else Changed?.Invoke();
         SyncWatch();
-        Ear.Run(Teaching || Requested && s.OrbAlways && Ear.Knows);
+        Ear.Run(Requested && s.OrbAlways && Ear.Knows && !Own.Ready);
+        Own.Run(Requested && Own.Ready);
+        if (_asked && !s.IsOn("orb")) Unload();
+        else if (!_asked || wanted) _idleT.Stop();
+        else if (!_idleT.IsEnabled) _idleT.Start();
+        if (OrbVoice.Here && !Settings.Ephemeral)
+        {
+            if (s.OrbAloud && s.IsOn("orb") && Requested) _ = Voicing.LoadAsync();
+            else if (Voicing.Held && !(s.OrbAloud && s.IsOn("orb"))) Voicing.Unload();
+        }
     }
 
     static string Signature()
     {
         var s = Settings.Current;
-        return string.Join('\n', Modules.All.Where(m => s.IsOn(m.Id)).Select(m => m.Id).Append("").Concat(s.Shortcuts.Select(x => x.Name)).Append(s.Routines).Append("")
+        return string.Join('\n', Modules.All.Where(m => s.IsOn(m.Id)).Select(m => m.Id).Append("").Concat(s.Shortcuts.Select(x => x.Name)).Append("")
             .Concat(AppCatalog.Known.Select(a => a.Name)).Append("").Concat(Svc.Contacts.Items.Select(c => c.Name).Order()));
     }
 
     const string NamesOnly = "nomes";
     /// <summary>Perguntou "Para quem?" por voz e não há IA para transcrever: só nomes interessam agora.</summary>
-    bool AskingWho => Attentive && Pending is { Who.Length: 0, Confirm: false } && !Ai().Ready;
+    bool AskingWho => Attentive && Pending is { Who.Length: 0, Confirm: false } && !Transcribes;
     string Expected() => AskingWho ? NamesOnly : Signature();
 
     /// <summary>
@@ -713,11 +1066,15 @@ public sealed class OrbService
     static List<string> People() => WhatsApp.Spoken(Svc.Contacts.Items.Concat(Hub.Inbox.Where(i => i.Reply.Length > 0 && !i.Sample).Select(i => i.Reply).Distinct()
         .Take(20).Select(n => new Contact { Name = n }))).ToList();
 
-    internal static OrbGrammar Build()
+    internal void Fixture(OrbGrammar grammar) => _grammar = grammar;
+    internal static OrbGrammar Build() => Gather()();
+    /// <summary>Copia os nomes na thread da ilha; montar as frases, que demora, pode ser em outra.</summary>
+    static Func<OrbGrammar> Gather()
     {
         var s = Settings.Current;
-        return new(Modules.All.Select(m => m.Id).Where(s.IsOn), s.Shortcuts.Select(x => x.Name), Routine.Saved(s.Routines).Select(r => r.Name),
-            AppCatalog.Known.Select(a => a.Name), People(), OrbGrammar.Names);
+        List<string> modules = Modules.All.Select(m => m.Id).Where(s.IsOn).ToList(), shortcuts = s.Shortcuts.Select(x => x.Name).ToList(),
+            apps = AppCatalog.Known.Select(a => a.Name).ToList(), people = People();
+        return () => new(modules, shortcuts, apps, people, OrbGrammar.Names);
     }
 
     /// <summary>Atalho global ou botão do microfone: começa a atender; de novo, desiste.</summary>
@@ -727,10 +1084,13 @@ public sealed class OrbService
         if (Teaching) { StopTeaching("", ""); return; }
         if (Awake && !Answering) { Rest(); return; }       // com a resposta na tela, é outro pedido
         Awake = true;
+        _wary = false;
         _unsure = 0;
         Heard = ""; Reply = ("", "");
+        Voicing.Hush();
         Unanswer();
-        if (Listening) Attend("Pode falar");
+        if (Listening && Own.Ready && Own.Down) { Awake = false; (Error, Fix) = NoMic; Say("Não consegui ouvir", NoMic.Message); }
+        else if (Listening) Attend("Pode falar");
         else { _opening = true; Sync(); Say("Preparando", "Um instante."); }
     }
 
@@ -793,6 +1153,22 @@ public sealed class OrbService
         Answering = true;
         _answeredAt = Environment.TickCount64;
         Wait(ReadTime(Reply.Title, Reply.Text));
+        // Quem já emenda outro pedido não espera a resposta sair da tela: o ouvido próprio escuta desde já.
+        if (Follows && Own.Ready) Arm(true);
+    }
+
+    /// <summary>Depois desta resposta, ele ouve mais um pouco sem o chamado.</summary>
+    bool Follows => Awake && Settings.Current.OrbFollow && !_lastWord && !_leaving && Listening;
+
+    /// <summary>A pessoa falou com a resposta ainda na tela: já é o próximo pedido.</summary>
+    void Join()
+    {
+        Unanswer();
+        Attentive = Brief = true;
+        _ear = new(BriefLongest);
+        _opened = _earAt = Environment.TickCount64;
+        _earT.Start();
+        Reply = ("Ouvindo", "");
     }
 
     void Unanswer()
@@ -805,12 +1181,17 @@ public sealed class OrbService
     /// <summary>Acabou o prazo do que estava em cena.</summary>
     internal void Turn()
     {
-        if (Teaching) { StopTeaching("Paramos por aqui", "Não ouvi mais nada. Dá para recomeçar na página \"E aí, Orb\" das Configurações."); return; }
+        if (Teaching) { StopTeaching("Paramos por aqui", "Não ouvi mais nada. Dá para recomeçar na página \"Orb\" das Configurações."); return; }
+        if (Awake && Pending is { Confirm: true, Spoken: true } late)
+        {
+            if (Reading()) Wait(TimeSpan.FromSeconds(1)); else Unsent(late);       // com o mouse em cima, até a pergunta vencer
+            return;
+        }
         if (Answering)
         {
             if (Reading() && Environment.TickCount64 - _answeredAt < 30_000) { Wait(TimeSpan.FromSeconds(1)); return; }
             Unanswer();
-            if (Awake && Settings.Current.OrbFollow && !_lastWord && !_leaving && Listening)
+            if (Follows)
             {
                 OpenEar(true);
                 Reply = ("Ouvindo", "Quer mais alguma coisa? Se não, diga \"dispensar\".");
@@ -841,6 +1222,7 @@ public sealed class OrbService
     void CloseEar()
     {
         Attentive = Speaking = Answering = _lastWord = false;
+        Draft = "";
         Voice = 0;
         _earT.Stop();
         _held.Clear();
@@ -853,18 +1235,34 @@ public sealed class OrbService
         int ms = (int)Math.Clamp(now - _earAt, 1, 500);
         _earAt = now;
         _level ??= MicLevel.Open();
-        _ = EarAsync(_level?.Peak ?? 0, ms);
+        Loose(EarAsync(_level?.Peak ?? 0, ms));
+    }
+
+    /// <summary>Trabalho que ninguém espera: se der errado, fica no Diagnóstico, e o Orb não fica preso no "Pensando".</summary>
+    async void Loose(Task work)
+    {
+        try { await work; }
+        catch (OperationCanceledException) { }
+        catch (Exception e)
+        {
+            Log.Write(e);
+            if (!Awake) return;
+            _ask = null;
+            Say("Não consegui fazer isso", "");
+        }
     }
 
     /// <summary>Um pedaço de tempo ouvindo: <paramref name="peak"/> é o pico do microfone nele.</summary>
     internal async Task EarAsync(double peak, int ms)
     {
-        if (!Attentive) return;
+        // O medidor é o microfone de verdade, com o alto-falante dentro: enquanto o ouvido está tapado, ele não vale.
+        if (!Attentive || Voicing.Aloud || Own.Deaf) { _earAt = Environment.TickCount64; return; }
         double voice = Math.Clamp((Math.Sqrt(peak) - .12) / .55, 0, 1);
         Voice += (voice - Voice) * (voice > Voice ? .6 : .2);
         _ear.Push(peak * PeakToLevel, ms);
-        if (_ear.Started && !Speaking) Began();
         bool recording = _clip is { Failed: false };
+        // O ouvido próprio sabe o que é voz; para o medidor, uma porta batendo já é alguém falando, e calava a resposta do Orb.
+        if (_ear.Started && !Speaking && !(recording && Own.Ready)) Began();
         if (_held.Count > 0 && _ear.Quiet >= KnownPause && (!recording || Covered)) { await RunHeldAsync(_held.ToArray()); return; }
         // Com a IA, quem diz que a fala acabou é a gravação dela.
         if (!recording && _held.Count == 0 && _ear.Ended && !await GuessAsync()) Missed();
@@ -874,6 +1272,7 @@ public sealed class OrbService
     {
         if (!Attentive || Speaking) return;
         Speaking = true;
+        Voicing.Hush();
         Wait(TimeSpan.FromMilliseconds(SpeechGate.Longest + 5000));
         Changed?.Invoke();
     }
@@ -886,9 +1285,23 @@ public sealed class OrbService
     /// <summary>Uma frase da lista chegou do microfone. Com a pessoa ainda falando, fica guardada até ela terminar.</summary>
     internal void Catch(string text, SpeechRecognitionConfidence confidence, TimeSpan length)
     {
-        if (Teaching) return;
+        if (Teaching)
+        {
+            // Atender, só depois da lição. Mas o que o Windows entende aqui ajuda a conduzi-la.
+            if (confidence is SpeechRecognitionConfidence.High or SpeechRecognitionConfidence.Medium && (_grammar ??= Build()).Heard(text) is { Called: true }) { _understood++; Ear.WasCall(); }
+            return;
+        }
+        // Ninguém o chamou agora: na escuta depois de uma resposta, sobra de conversa não mexe em nada.
+        if ((Brief || Answering) && _guess == null && !_wary && confidence != SpeechRecognitionConfidence.High && (_grammar ??= Build()).Casual(text)) return;
+        if ((Brief || Answering) && _guess == null && Distant(confidence, length.TotalMilliseconds)) return;
         if (!Attentive) { _ = HearAsync(text, confidence, length.TotalMilliseconds); return; }
-        if ((_grammar ??= Build()).Resolve(text) is not { } hit) return;
+        if ((_grammar ??= Build()).Heard(text) is not { } hit) return;
+        Note(hit.Command, confidence);
+        if (_wary && confidence != SpeechRecognitionConfidence.High && hit.Command.Verb is not (OrbVerb.Wake or OrbVerb.Yes or OrbVerb.Cancel or OrbVerb.Dismiss))
+        {
+            if (confidence == SpeechRecognitionConfidence.Medium) _doubt = (text, hit.Command);
+            return;
+        }
         if (confidence is SpeechRecognitionConfidence.Low or SpeechRecognitionConfidence.Rejected) { Doubt(text, hit.Command, confidence); return; }
         if (hit.Command.Verb == OrbVerb.Yes)
         {
@@ -899,7 +1312,7 @@ public sealed class OrbService
         if (hit.Command.Verb == OrbVerb.Wake)
         {
             // O mesmo chamado que a voz já atendeu chega aqui meio segundo depois: recomeçar cortaria o pedido.
-            if (Environment.TickCount64 - _calledAt < 3000) return;
+            if (!_wary && Environment.TickCount64 - _calledAt < 3000) return;
             // Chamou de novo antes de pedir; no meio de uma frase, é só parte dela.
             if (_ear.Span <= ms + 700) _ = HearAsync(text, confidence);
             return;
@@ -907,6 +1320,15 @@ public sealed class OrbService
         // Dispensado: sai na hora, sem esperar o silêncio. No meio de outra fala, segue a ordem do que foi dito.
         if (hit.Command.Verb == OrbVerb.Dismiss && _held.Count == 0 && _ear.Span <= ms + 700) { _ = HearAsync(text, confidence); return; }
         if (_held.Count < MaxHeld) _held.Add((text, hit.Command, ms));
+    }
+
+    /// <summary>O que foi entendido, para o Diagnóstico: a ação e a certeza, nunca as palavras, nomes ou mensagens.</summary>
+    void Note(OrbCommand c, SpeechRecognitionConfidence confidence)
+    {
+        if (confidence == SpeechRecognitionConfidence.Rejected || c.Verb is OrbVerb.Wake or OrbVerb.Message) return;
+        _timed = c.Verb == OrbVerb.Timer ? Environment.TickCount64 : null;
+        string amount = c.Verb is not (OrbVerb.Brightness or OrbVerb.Contrast or OrbVerb.Volume or OrbVerb.Nudge) ? c.Verb == OrbVerb.Timer && c.To is { } time ? $" = {time} s" : "" : c.To is { } to ? $" = {to}" : $" {c.By:+0;-0;0}";
+        Log.Write($"orb: entendeu {c.Verb}{amount} ({confidence})");
     }
 
     /// <summary>
@@ -928,12 +1350,12 @@ public sealed class OrbService
     async Task<bool> GuessAsync()
     {
         // Ninguém o chamou agora: um palpite pode nem ser com ele. Com a IA ligada, quem entende é ela.
-        if (_doubt is not { } heard || Brief || _leaving || Ai().Ready) return false;
-        if (heard.Command.Verb == OrbVerb.Message || _guess?.Command == heard.Command) { await HearAsync(heard.Text, SpeechRecognitionConfidence.High); return true; }
+        if (_doubt is not { } heard || Brief && !_wary || _leaving || Transcribes) return false;
+        if (heard.Command.Verb == OrbVerb.Message && !_wary || _guess?.Command == heard.Command) { await HearAsync(heard.Text, SpeechRecognitionConfidence.High); return true; }
         if (_unsure > 0) return false;
         _unsure++;
         _guess = heard;
-        Attend($"Foi \"{heard.Text}\"?", "Diga \"sim\" ou repita o pedido.");
+        Attend($"Foi \"{heard.Text}\"?", "Diga \"sim\" ou repita o pedido.", _wary);
         return true;
     }
 
@@ -952,15 +1374,26 @@ public sealed class OrbService
         Reply = (string.Join(" · ", titles.Distinct()), "");
         Answered();
         Changed?.Invoke();
+        Utter();
         Hub.Preview(new InboxItem { Source = "Orb", Title = Reply.Title, Text = "", Action = "orb" });
     }
 
     /// <summary>A pessoa falou e nada foi entendido: pede para repetir uma vez, ouvindo de novo.</summary>
-    void Missed()
+    void Missed(bool unsure = false, string text = "")
     {
         Heard = "";
+        Log.Write($"orb: não entendeu ({(Own.Ready ? Own.Last.Ms : _ear.Span)} ms de fala{(Brief ? ", sem o chamado" : "")})");
+        // Continuando a conversa, uma fala curta que não fez sentido deve ser um pedido mal ouvido: sumir calado parece defeito. Uma vez só, e fala
+        // comprida é conversa.
+        if (unsure && Own.Ready && !_wary && !_leaving && Settings.Current.OrbFollow && text.Length > 0 && text.Split(' ').Length <= 9 && _unsure++ == 0)
+        {
+            OpenEar(true);
+            Reply = ("Não entendi", $"Ouvi \"{WhatsApp.Short(text, 80)}\". Se era comigo, repita.");
+            Changed?.Invoke();
+            return;
+        }
         // Ninguém o chamou agora: o que ele não entendeu pode nem ser com ele.
-        if (Brief || _leaving)
+        if (Brief || _leaving || unsure)
         {
             if (_turns.Count > 0 && _turns[^1].Title is "" or "Pensando") _turns.RemoveAt(_turns.Count - 1);
             Reply = ("", "");
@@ -974,11 +1407,11 @@ public sealed class OrbService
             Rest();
             return;
         }
-        if (_unsure++ == 0) { Attend("Não entendi", Ai().Ready ? "Pode repetir?" : "Tente uma frase curta, como \"enviar mensagem\" ou \"pausar a música\"."); return; }
+        if (_unsure++ == 0) { Attend("Não entendi", Transcribes ? "Pode repetir?" : "Tente uma frase curta, como \"enviar mensagem\" ou \"pausar a música\"."); return; }
         CloseEar();
         Disarm();
         _lastWord = true;
-        Say("Não entendi", Ai().Ready ? "Chame de novo para tentar outra vez." : "Abra o Orb na ilha para ver o que dá para pedir. Com uma IA grátis ligada, você fala do seu jeito.");
+        Say("Não entendi", Transcribes ? "Chame de novo para tentar outra vez." : "Abra o Orb na ilha para ver o que dá para pedir. Com a fala livre, nas Configurações, você fala do seu jeito.");
     }
 
     void Wait(TimeSpan time) { _awakeT.Stop(); _awakeT.Interval = time; _awakeT.Start(); }
@@ -993,7 +1426,7 @@ public sealed class OrbService
         Drop();
         if (Reply.Title is "Pode falar" or "Preparando" or "Pensando" or "Pesquisando" or "Ouvindo" or "Me chamou?") Reply = ("", "");
         Sync();
-        if (served && Requested && Settings.Current.OrbAlways && _attached) Renew();
+        if (served && !Unaided && Requested && Settings.Current.OrbAlways && _attached) Renew();
         Changed?.Invoke();
     }
 
@@ -1015,7 +1448,75 @@ public sealed class OrbService
         Answered();
         Changed?.Invoke();
         if (title.Length > 0) Hub.Preview(new InboxItem { Source = "Orb", Title = title, Text = text, Action = "orb" });
+        Utter();
     }
+
+    // ---------------- Responder em voz alta (thread da ilha) ----------------
+
+    /// <summary>A voz do Orb.</summary>
+    internal readonly OrbVoice Voicing = new();
+    /// <summary>O que a pesquisa achou: aí a resposta é o texto, e o título só repete a pergunta.</summary>
+    string _searched = "";
+    int _trying;
+    /// <summary>O alto-falante e a sala ainda ressoam um pouco depois do fim.</summary>
+    internal static TimeSpan Echo = TimeSpan.FromMilliseconds(400);
+    int _said;
+
+    /// <summary>
+    /// Só quem pediu falando ouve a resposta, e só com o ouvido próprio: o do Windows não dá para tapar, e o Orb obedeceria a si mesmo.
+    /// </summary>
+    void Utter()
+    {
+        var s = Settings.Current;
+        Voicing.Hush();
+        if (!s.OrbAloud || !Voicing.Ready || !Awake || !Listening || !Own.Ready || !(Answering || Attentive) || _wary || _glide != null || Silenced()) return;
+        string said = OrbSpeech.Spoken(Reply.Title, Reply.Text, _searched.Length > 0 && Reply.Text == _searched);
+        if (said.Length > 0) _ = Voicing.SayAsync(said, s.OrbVoiceKind, (float)s.OrbVoiceVolume);
+    }
+
+    /// <summary>O som do PC está desligado; o runner troca, para não depender dele.</summary>
+    internal Func<bool> Silenced = () => Svc.Audio.Muted || Svc.Audio.Volume < .01;
+
+    bool VoiceStarts()
+    {
+        if (_trying > 0) { Own.Cover(); _said++; return true; }
+        // Falou enquanto a voz era preparada: a vez é da pessoa.
+        if (!Awake || Speaking || !(Answering || Attentive) || !Own.Cover()) return false;
+        _said++;
+        _awakeT.Stop();
+        return true;
+    }
+
+    async void VoiceEnds()
+    {
+        int mine = _said;
+        await Task.Delay(Echo);
+        if (mine != _said || Voicing.Aloud) return;
+        Own.Uncover();
+        if (!Awake) return;
+        // O prazo de ouvir ou de ler conta do fim da fala.
+        if (Attentive && !Speaking)
+        {
+            _ear = new(Brief ? BriefLongest : SpeechGate.Longest);
+            _opened = _earAt = Environment.TickCount64;
+            Wait(Brief ? BriefWait : FirstWait);
+        }
+        else if (Answering)
+        {
+            var left = (Pending is { Confirm: true } ? ClickWait : ReadTime(Reply.Title, Reply.Text)) - TimeSpan.FromMilliseconds(Environment.TickCount64 - _answeredAt);
+            Wait(left > TimeSpan.FromSeconds(1.2) ? left : TimeSpan.FromSeconds(1.2));
+        }
+    }
+
+    /// <summary>Nas Configurações: ouvir a voz escolhida.</summary>
+    internal async Task TryVoiceAsync()
+    {
+        if (!await Voicing.LoadAsync()) return;
+        _trying++;
+        try { await Voicing.SayAsync("Oi! É assim que eu falo com você. Volume em vinte por cento.", Settings.Current.OrbVoiceKind, (float)Settings.Current.OrbVoiceVolume); }
+        finally { _trying--; }
+    }
+
 
     // ---------------- Vigia da escuta constante (thread da ilha) ----------------
 
@@ -1060,6 +1561,8 @@ public sealed class OrbService
         if (!ReferenceEquals(_watched, _recognition)) Fresh();
         long age = Environment.TickCount64 - _since;
         Ear.Watch();
+        Own.Watch();
+        if (Unaided) return;        // não há sessão do Windows para ficar surda
         if (!Listening)
         {
             // Pedido, mas sem sessão nem quem a esteja abrindo.
@@ -1069,7 +1572,10 @@ public sealed class OrbService
         if (age > 5000) _tries = 0;
         // A pessoa está falando com o Orb, ou o Orb com ela: só a surdez de verdade renova.
         _level ??= MicLevel.Open();
-        bool stop = _level != null && _stall.Step(age, _level.Peak, Awake);
+        float peak = _level?.Peak ?? 0;
+        _peaks.Enqueue((Environment.TickCount64, peak));
+        while (_peaks.Count > 40) _peaks.Dequeue();
+        bool stop = _level != null && _stall.Step(age, peak, Awake);
         if (stop && (!_stall.Frozen || age >= MicStall.Old)) { Renew(); return; }
         // Nível parado é uma sessão surda ou só silêncio puro (microfone com supressão de ruído). Quem sabe é o Windows.
         long now = Environment.TickCount64;
@@ -1109,16 +1615,28 @@ public sealed class OrbService
     /// <summary>
     /// Uma frase da lista chegou. Sem o chamado, só vale enquanto o Orb está atendendo; frase incerta nunca vira ação.
     /// </summary>
-    internal async Task HearAsync(string text, SpeechRecognitionConfidence confidence, double ms = 0)
+    /// <param name="known">O pedido já entendido pelo sentido, quando a frase não está na lista.</param>
+    internal async Task HearAsync(string text, SpeechRecognitionConfidence confidence, double ms = 0, OrbCommand? known = null)
     {
-        if ((_grammar ??= Build()).Resolve(text) is not { } hit) return;
+        if ((known != null ? (false, known) : (_grammar ??= Build()).Heard(text)) is not (bool Called, OrbCommand Command) hit) return;
         if (!hit.Called && !Awake) return;
         if (hit.Called && !Awake && _glide == null)
         {
-            bool alone = hit.Command.Verb == OrbVerb.Wake, clear = confidence is SpeechRecognitionConfidence.High or SpeechRecognitionConfidence.Medium;
-            if (!Convinced(confidence, alone, ms)) return;
-            if (!clear) { Greet("Me chamou?", true); return; }
+            bool alone = hit.Command.Verb == OrbVerb.Wake, named = OrbGrammar.Bare(text), clear = confidence is SpeechRecognitionConfidence.High or SpeechRecognitionConfidence.Medium;
+            if (!Convinced(confidence, alone, ms, named)) return;
+            if (!clear || _stranger && alone) { Greet("Me chamou?", true); _wary = true; return; }
             if (alone) { Greet("Pode falar"); return; }
+            Note(hit.Command, confidence);
+            // Chamado e pedido numa fala só, sem certeza e sem a voz para confirmar: a TV também dá disso. Pergunta antes de mexer.
+            if ((_stranger || confidence == SpeechRecognitionConfidence.Medium && (named || !Ear.Knows)) && hit.Command.Verb is not (OrbVerb.Cancel or OrbVerb.Dismiss or OrbVerb.Yes or OrbVerb.Stop))
+            {
+                string meant = OrbSense.Say(hit.Command);
+                Greet("Me chamou?", true);
+                _wary = true;
+                _guess = (text, hit.Command);
+                Say(meant.Length > 0 ? $"Foi \"{meant}\"?" : "Me chamou?", meant.Length > 0 ? "Diga \"sim\" ou repita o pedido." : "Repita o pedido.");
+                return;
+            }
         }
         if (confidence is SpeechRecognitionConfidence.Low or SpeechRecognitionConfidence.Rejected)
         {
@@ -1135,16 +1653,20 @@ public sealed class OrbService
         if (hit.Command.Verb == OrbVerb.Yes) return;        // um "sim" solto não responde a nada
         _unsure = 0;
         _guess = null;
+        _offer = null;
+        _wary = false;
         if (hit.Command.Verb == OrbVerb.Wake) { Heard = ""; DropWho(); Attend("Pode falar"); return; }
         // "Só isso" logo depois de um pedido não desiste dele, e muito menos de uma mensagem a caminho. Quem desiste é "cancelar".
         if (hit.Command.Verb == OrbVerb.Dismiss && (Busy || _doing)) { _leaving = true; return; }
         CloseEar();
         Abort();
+        bool letter = Pending is { Confirm: true, Spoken: true };
         Pending = null;
         if (hit.Command.Verb is not (OrbVerb.Cancel or OrbVerb.Dismiss)) Learn();
         Heard = text;
         bool gliding = _glide != null;
         StopGlide();
+        if (letter && hit.Command.Verb is OrbVerb.Cancel or OrbVerb.Dismiss) { Awake = true; Say("Envio cancelado", "Nada foi enviado."); return; }
         if (hit.Command.Verb is OrbVerb.Cancel or OrbVerb.Dismiss || (hit.Command.Verb == OrbVerb.Stop && !gliding)) { Reply = ("", ""); Rest(); return; }
         Awake = true;
         _opening = false;
@@ -1172,49 +1694,98 @@ public sealed class OrbService
         catch (Exception e) { Log.Write(e); Say("Não consegui fazer isso", text); }
     }
 
-    const int Insist = 8000, ShortestCall = 350, LongestCall = 2200;
+    const int Insist = 8000, ShortestCall = 350, LongestCall = 2200, LongestName = 1500;
+    /// <summary>A escuta tem a regra que separa o chamado do resto (<see cref="OrbGrammar.CallRules"/>).</summary>
+    internal bool Filtered { get; set; }
     long _doubtAt = -60_000, _loggedAt = -60_000;
     /// <summary>
-    /// O Windows diz ter ouvido o chamado. Ele erra dos dois lados: perde o de verdade e ouve chamado em ruído. Com a voz
-    /// ensinada, quem decide é ela: o que não se parece com a pessoa só vale repetido e com certeza. Sem ela, vale a
-    /// certeza do Windows, ou dois incertos seguidos: quem não é atendido chama de novo. O pedido incerto nunca é executado.
+    /// Esta conversa começou num chamado de que o Orb não tem certeza: pode ser a sala. Um pedido vira pergunta ("Foi isto?"),
+    /// e só um "sim", a repetição ou certeza alta o executa. Sem isso, "Me chamou?" mexeu no volume com uma conversa ao fundo.
     /// </summary>
-    bool Convinced(SpeechRecognitionConfidence confidence, bool alone, double ms)
+    bool _wary;
+    double _raw;            // a certeza do Windows em número, só para o Diagnóstico
+    readonly Queue<(long At, float Peak)> _peaks = new();
+
+    /// <summary>O pico do microfone durante a fala que acabou de chegar; NaN = o medidor não disse nada.</summary>
+    double Loudest(double ms)
+    {
+        if (Loudness != null) return Loudness();
+        long from = Environment.TickCount64 - (long)ms - 700;
+        double top = _peaks.Where(p => p.At >= from).Select(p => (double)p.Peak).DefaultIfEmpty(0).Max();
+        return top > 0 ? top : double.NaN;
+    }
+    /// <summary>O harness diz o volume.</summary>
+    internal Func<double>? Loudness;
+
+    /// <summary>
+    /// Baixo demais para ser alguém falando com o Orb: gente longe, ou a TV do outro cômodo. É quase o mesmo piso com que ele decide
+    /// que alguém começou um pedido (<see cref="SpeechGate"/>). O Windows acha "chamados" até ali: numa sala com conversa, um a cada
+    /// 20 s, com pico de 0,006 a 0,017. Só a certeza alta passa.
+    /// </summary>
+    const double Faraway = .02;
+    bool Distant(SpeechRecognitionConfidence confidence, double ms) => confidence != SpeechRecognitionConfidence.High && Loudest(ms) < Faraway;
+
+    /// <summary>O chamado foi claro, mas não se parece com a voz ensinada: o Orb pergunta antes de fazer.</summary>
+    bool _stranger;
+    /// <summary>
+    /// O Windows diz ter ouvido o chamado. Ele erra dos dois lados: perde o de verdade e ouve chamado em ruído. Com a voz
+    /// ensinada, ela confirma; um chamado claro que não se parece com ela também acorda, mas só para perguntar
+    /// (<see cref="_stranger"/>): a mesma pessoa varia mais do que a comparação aceita (medido: 2,2 a 3,5, com limite 2,5), e
+    /// ignorá-la era pior. Sem a regra (<see cref="Filtered"/>), esse só vale repetido. Um chamado incerto só
+    /// vale repetido em seguida: bastando um, a conversa de uma sala de verdade acordou o Orb seis vezes em seis minutos, cinco
+    /// delas assim. O pedido incerto nunca é executado.
+    /// <para>A lição ensina "E aí, Orb": ela nada diz sobre quem chamou só pelo nome. Esse nunca vale por repetição: música dá muitos incertos seguidos.</para>
+    /// </summary>
+    bool Convinced(SpeechRecognitionConfidence confidence, bool alone, double ms, bool named)
     {
         long now = Environment.TickCount64;
-        bool clear = confidence is SpeechRecognitionConfidence.High or SpeechRecognitionConfidence.Medium, again = now - _doubtAt < Insist;
+        // "E aí, Orb" leva cerca de um segundo. Comprido demais e sem certeza alta é conversa que o Windows espremeu na frase: só repetido.
+        bool drawn = confidence == SpeechRecognitionConfidence.Medium && alone && ms > (named ? LongestName : LongestCall);
+        bool clear = !drawn && confidence is (SpeechRecognitionConfidence.High or SpeechRecognitionConfidence.Medium), again = !named && now - _doubtAt < Insist, knows = Ear.Knows && !named;
         double near = Ear.Nearest(4000);
-        bool sure = Ear.Profile is { } mine ? near <= mine.Loose || again && clear
-            : clear || again && alone && confidence == SpeechRecognitionConfidence.Low && ms is >= ShortestCall and <= LongestCall;
+        bool faint = !named && (drawn || confidence == SpeechRecognitionConfidence.Low && alone && ms is >= ShortestCall and <= LongestCall);
+        bool far = Distant(confidence, ms);
+        bool mine = knows && near <= Ear.Profile!.Loose;
+        bool sure = knows ? mine || !far && clear && (Filtered || again) : !far && (clear || faint && again);
+        _stranger = sure && knows && !mine && !again;
         // Ruído costuma vir como "rejeitado" e sem duração: não conta nem como primeira vez.
         if (sure) _doubtAt = -60_000;
-        else if (Ear.Knows ? clear : confidence == SpeechRecognitionConfidence.Low && ms is >= ShortestCall and <= LongestCall) _doubtAt = now;
-        if (clear && sure && !Ear.Knows) return true;
-        // Sem as palavras, e no máximo um ignorado por minuto.
-        if (sure || now - _loggedAt > 60_000)
+        else if (!far && (knows ? clear : faint)) _doubtAt = now;
+        // Sem as palavras. Ignorados, no máximo um a cada 5 s.
+        if (sure || now - _loggedAt > 5000)
         {
             if (!sure) _loggedAt = now;
-            Log.Write($"orb: chamado ouvido pelo Windows ({confidence}{(alone ? "" : ", com pedido")}, {ms:0} ms{(Ear.Knows ? double.IsFinite(near) ? $", voz a {near:0.00}" : ", voz diferente" : "")}) {(sure ? again ? "aceito na repetição" : "aceito" : "ignorado")}");
+            Log.Write($"orb: chamado ouvido pelo Windows ({confidence}{(alone ? "" : ", com pedido")}{(named ? ", só o nome" : "")}, {ms:0} ms, certeza {_raw:0.00}, volume {Loudest(ms):0.000}{(knows ? double.IsFinite(near) ? $", voz a {near:0.00}" : ", voz diferente" : "")}) {(sure ? again ? "aceito na repetição" : "aceito" : far ? "ignorado: longe" : "ignorado")}");
         }
         return sure;
     }
 
     // ---------------- IA (thread da ilha) ----------------
 
-    VoiceClip? _clip;
+    IClip? _clip;
     CancellationTokenSource? _ask;
 
     /// <summary>Depois do chamado, guarda na memória a próxima fala para a IA, se houver uma ligada.</summary>
-    void Arm()
+    /// <param name="early">A resposta anterior ainda está na tela.</param>
+    void Arm(bool early = false)
     {
         Disarm();
-        if (!Requested || !Ai().Ready) return;
-        VoiceClip? clip = null;
-        bool unsure = Brief;
-        clip = new VoiceClip(
-            () => CaptureRequests.Notify(() => { if (_clip == clip) Began(); }),
-            wav => CaptureRequests.Notify(() => { if (_clip == clip) { _clip = null; _ = AskAsync(null, wav, _held.ToArray(), unsure); } }),
-            unsure ? BriefLongest : SpeechGate.Longest);
+        if (!Requested || !Transcribes) return;
+        Online().Warm();
+        IClip? clip = null;
+        bool unsure = Brief || early;
+        if (Own.Ready && !unsure && Beyond().Ready) Beyond().Warm();
+        void Begin() => CaptureRequests.Notify(() => { if (_clip != clip) return; if (!Attentive) Join(); Began(); });
+        void Done(byte[] wav) => CaptureRequests.Notify(() => { if (_clip == clip) { _clip = null; Loose(AskAsync(null, wav, _held.ToArray(), unsure)); } });
+        int longest = unsure ? BriefLongest : SpeechGate.Longest;
+        if (Own.Ready && ReferenceEquals(Online(), Own))
+        {
+            // A resposta a "Para quem?" e o texto da mensagem são ditado: sem puxar para as palavras dos pedidos.
+            Own.Dictating = Pending is { Confirm: false };
+            Own.Confirming = Pending is { Confirm: true } && !unsure;
+            clip = Own.Expect(Begin, Done, longest, unsure);
+        }
+        else clip = new VoiceClip(Begin, Done, longest);
         _clip = clip;
     }
 
@@ -1248,33 +1819,82 @@ public sealed class OrbService
         bool typed = wav == null;
         CloseEar();
         Disarm();
+        bool choosing = Own.Choosing;
+        Own.Choosing = false;
         using var ask = _ask = new CancellationTokenSource();
         bool Current() => _ask == ask;
         if (!typed) { Awake = true; Wait(AskLimit + TimeSpan.FromSeconds(5)); Heard = ""; }
+        var offer = _offer;
+        _offer = null;
         ask.CancelAfter(AskLimit);
         Say("Pensando", "");
         (string Title, string Text) reply;
         try
         {
             var ai = Ai();
-            if (!typed) text = await ai.HearAsync(wav!, ask.Token);
+            bool heard = false;
+            if (!typed && Online().Ready)
+            {
+                // Sem o serviço, a IA que a pessoa ligou também sabe ouvir.
+                try { text = await Online().HearAsync(wav!, ask.Token); heard = true; }
+                catch (OrbAiException) when (ai.Ready && Current()) { }
+                if (!Current()) return;
+                // O prazo da IA começa agora: uma fala comprida já usou parte dele.
+                ask.CancelAfter(AskLimit);
+                Wait(AskLimit + TimeSpan.FromSeconds(5));
+            }
+            if (!typed && !heard) text = await ai.HearAsync(wav!, ask.Token);
             if (!Current()) return;
             if (!typed && text != null)
             {
-                if (OrbGrammar.Plain(text).Length == 0) { _ask = null; Missed(); return; }
+                if (OrbGrammar.Plain(text).Length == 0)
+                {
+                    _ask = null;
+                    if (spare is { Count: > 0 }) await RunHeldAsync(spare); else Missed();
+                    return;
+                }
+                if ((offer == null || !Accepts(text)) && !choosing && !_wary && await BetterAsync(text, wav!, unsure, ask) is { Length: > 0 } better) text = better;
+                if (!Current()) return;
                 Heard = text;
-                _unsure = 0;
+                if (ai.Ready) _unsure = 0;      // sem ela, quem zera é um pedido entendido: a TV não pode renovar a pergunta sem fim
                 Changed?.Invoke();
+                if (!unsure && offer != null && Pending == null && Accepts(text)) { _ask = null; await HearAsync(text, SpeechRecognitionConfidence.High, known: offer); return; }
                 // Sem o chamado (a TV, outra conversa), a fala não responde à pergunta: viraria o texto da mensagem.
-                if (!unsure && Pending != null || ReadMessage(text, true) != null)
+                if (!unsure && Pending != null || ReadMessage(text, ai.Ready) != null)
                 {
                     _ask = null;
                     if (!unsure && await FollowAsync(text, false)) return;
-                    if (ReadMessage(text, true) is { } message) { await MessageAsync(message, false, ask: unsure); return; }
+                    if (ReadMessage(text, ai.Ready) is { } message) { await MessageAsync(message, false, ask: unsure); return; }
                     _ask = ask;
                 }
-                if ((_grammar ??= Build()).Resolve(text) != null) { _ask = null; await HearAsync(text, SpeechRecognitionConfidence.High); return; }
-                if (_grammar.ResolveAll(text) is { } all) { _ask = null; Learn(); StopGlide(); Wait(NextWait); await AllAsync(all, false); return; }
+                if (OrbGrammar.Farewell(text)) { _ask = null; Bye(text, unsure); return; }
+                _grammar ??= Build();
+                // "Qual programa você quer fechar?" "O Chrome."
+                if (choosing && _grammar.Quits(text) == null && _grammar.Quits("fecha o " + System.Text.RegularExpressions.Regex.Replace(OrbGrammar.Plain(text), "^[oa] ", "")) is { Length: > 0 }) text = "fecha o " + System.Text.RegularExpressions.Regex.Replace(OrbGrammar.Plain(text), "^[oa] ", "");
+                // "Não, quinze minutos": corrige o timer que acabou de começar.
+                if (_timed is { } at && Environment.TickCount64 - at < 30_000 && _grammar.Understand(text) == null && OrbSense.Amended(text) is { } amended && _grammar.Understand(amended) != null) text = amended;
+                // "Mais dez por cento" e "no máximo" continuam o último ajuste; sem o chamado, podem ser da TV.
+                if ((unsure ? _grammar.Resolve(text) : _grammar.Heard(text)) is { } said)
+                {
+                    Note(said.Command, SpeechRecognitionConfidence.High);
+                    if (Doubted([said.Command], unsure)) return;
+                    _ask = null;
+                    await HearAsync(text, SpeechRecognitionConfidence.High);
+                    return;
+                }
+                // Sem o chamado pode ser a TV: com uma IA, só as frases da lista passam direto, e o resto ela julga.
+                // Fechar é daqui mesmo: a IA não sabe o que está aberto.
+                if ((unsure && ai.Ready ? _grammar.ResolveAll(text) ?? (_grammar.Quits(text) is { Length: > 0 } ? _grammar.Understand(text) : null) : _grammar.Understand(text)) is { } all)
+                {
+                    foreach (var c in all) Note(c, SpeechRecognitionConfidence.High);
+                    if (Doubted(all, unsure)) return;
+                    _ask = null;
+                    if (all.Count == 1) { await HearAsync(text, SpeechRecognitionConfidence.High, known: all[0]); return; }
+                    _unsure = 0; Learn(); StopGlide(); Wait(NextWait);
+                    await AllAsync(all, false);
+                    return;
+                }
+                if (!ai.Ready || OrbGrammar.Shutting(text) || Own.Ready && Own.Guess is { } like && _grammar.Quits(like) is { Length: > 0 }) { _ask = null; await PuzzledAsync(text, unsure); return; }
             }
             var sections = Modules.All.Where(m => Settings.Current.IsOn(m.Id)).ToDictionary(m => m.Title, m => m.Id);
             string? from = AiNow();
@@ -1291,6 +1911,21 @@ public sealed class OrbService
             for (int i = 0; i < answer.Commands.Count; i++)
             {
                 var command = answer.Commands[i];
+                if (command.Verb == OrbVerb.Quit)
+                {
+                    // A IA só repassa um nome: vale se é um programa daqui, e sem pergunta só se a pessoa o disse.
+                    if ((_grammar ??= Build()).Quits("fecha o " + command.Arg) is not { Length: > 0 } app) { replies.Add(($"Não achei \"{WhatsApp.Short(command.Arg, 40)}\" neste PC", "")); continue; }
+                    bool named = text != null && !unsure && !_wary && (" " + OrbGrammar.Plain(text) + " ").Contains(" " + OrbGrammar.Plain(command.Arg) + " ");
+                    command = new(OrbVerb.Quit, Arg: app);
+                    if (!named && answer.Commands.Count > 1) { replies.Add(($"Para fechar {app}, peça só isso", "")); continue; }
+                    if (!named)
+                    {
+                        _ask = null; _wary = false; _offer = command;
+                        string asks = $"Você quis dizer \"{OrbSense.Say(command)}\"?";
+                        if (typed) Say(asks, "Responda \"sim\" para eu fazer, ou escreva de outro jeito."); else Attend(asks, "Diga \"sim\" ou peça de outro jeito.");
+                        return;
+                    }
+                }
                 if (sends && command.Verb == OrbVerb.App && OrbGrammar.Plain(command.Arg).Contains("whats")) continue;
                 if (command.Verb == OrbVerb.Message)
                 {
@@ -1305,9 +1940,11 @@ public sealed class OrbService
                     }
                     if (Pending != null)
                     {
-                        if (Current()) { _ask = null; if (!typed) HearChoice(); }
                         int left = answer.Commands.Skip(i + 1).Count(c => c.Verb == OrbVerb.Message);
-                        if (left > 0) Say(Reply.Title, $"{Reply.Text}\n\n{(left == 1 ? "Outra mensagem deste pedido ficou de fora" : left + " mensagens deste pedido ficaram de fora")}: peça de novo depois.");
+                        string missed = left == 0 ? "" : (left == 1 ? "Outra mensagem deste pedido ficou de fora" : left + " mensagens deste pedido ficaram de fora") + ": peça de novo depois.";
+                        if (Pending is { Confirm: true, Spoken: true } shown) (Pending, missed) = (shown with { More = missed }, "");
+                        if (Current()) { _ask = null; if (!typed) HearChoice(); }
+                        if (missed.Length > 0) Say(Reply.Title, $"{Reply.Text}\n\n{missed}");
                         Answered(); Changed?.Invoke(); return;
                     }
                 }
@@ -1327,7 +1964,7 @@ public sealed class OrbService
         catch (OrbAiException) when (!typed && text == null && spare is { Count: > 0 } && Current()) { _ask = null; await RunHeldAsync(spare); return; }
         catch (OrbAiException e) { reply = e.Why; }
         // Cancelada pelo usuário, a fala já não é a atual; cancelada pelo prazo, é preciso dizer.
-        catch (OperationCanceledException) { reply = ("A IA demorou demais", "Tente de novo."); }
+        catch (OperationCanceledException) { reply = !typed && text == null && Online().Ready ? ("A transcrição demorou demais", "Confira a internet e tente de novo.") : ("A IA demorou demais", "Tente de novo."); }
         catch (Exception e) { Log.Write(e); reply = ("Não consegui fazer isso", Heard); }
         if (Current()) Finish(reply);
 
@@ -1338,13 +1975,114 @@ public sealed class OrbService
         }
     }
 
+    /// <summary>
+    /// A fala chegou em texto, não há IA e o pedido não foi entendido por inteiro. Mostra o que ouviu e pergunta pelo mais
+    /// parecido; sem o chamado, pode nem ser com ele.
+    /// </summary>
+    async Task PuzzledAsync(string text, bool unsure)
+    {
+        var known = _grammar ??= Build();
+        bool own = Own.Ready && ReferenceEquals(Online(), Own);
+        // "Fecha o autocado": o nome só parecido vira pergunta, e só se esse programa está aberto.
+        var ends = own && Own.Guess is { } guess && known.Quits(guess) is { Length: > 0 } ? known.Understand(guess)![0] : known.Ending(text);
+        if (ends != null && ends.Arg != "navegador" && !await Task.Run(() => IsOpen(ends.Arg))) ends = null;
+        // Mandou fechar, e nem o som diz o quê: pergunta qual, com os nomes na tela.
+        if (ends == null && OrbGrammar.Shutting(text) && !_wary && !_leaving && _unsure++ == 0)
+        {
+            var open = await Task.Run(Opened);
+            if (!Awake) return;
+            if (open.Count == 0) { Attend("Nenhum programa aberto para fechar", $"Ouvi \"{WhatsApp.Short(text, 80)}\"."); return; }
+            Own.Choosing = true;
+            Attend("Qual programa você quer fechar?", "Diga só o nome. Abertos: " + string.Join(", ", open.Take(6).Select(a => OrbGrammar.Shown(a))) + ".");
+            return;
+        }
+        if (unsure)
+        {
+            if (ends == null || _wary || _leaving || _unsure++ > 0) { Missed(true, text); return; }
+            Log.Write("orb: fechar ouvido sem certeza, pergunta");
+            _offer = ends;
+            Attend($"Você quis dizer \"{OrbSense.Say(ends)}\"?", "Diga \"sim\" ou peça de outro jeito.");
+            return;
+        }
+        Log.Write($"orb: pedido que não fez sentido ({(Own.Ready ? $"{Own.Last.Ms} ms, volume {Own.Last.Peak:0.000}" : $"{_ear.Span} ms")})");
+        if (WhatsApp.Relay(text) is { } relay) { await MessageAsync(relay, false, ask: true); return; }
+        if (_unsure++ == 0)
+        {
+            // O pedido que soa parecido vale mais que o palpite pelas palavras: elas foram mal lidas.
+            var near = (own && Own.Guess is { } like && known.Understand(like) is [var one] ? one : null) ?? ends ?? known.Nearly(text);
+            string said = "";
+            if (near != null) (near, said) = Aimed(near);
+            _offer = said.Length > 0 ? near : null;
+            if (near == null && OrbSense.Missing(text) is { } absent) Attend($"Não achei \"{WhatsApp.Short(absent, 40)}\" neste PC", "Diga o nome como aparece no menu Iniciar.");
+            else if (said.Length > 0) Attend($"Você quis dizer \"{said}\"?", "Diga \"sim\" ou peça de outro jeito.");
+            else Attend("Não entendi", $"Ouvi \"{WhatsApp.Short(text, 80)}\". Pode pedir de outro jeito?");
+            return;
+        }
+        CloseEar();
+        Disarm();
+        _lastWord = true;
+        Say("Ainda não sei fazer isso", $"Ouvi \"{WhatsApp.Short(text, 80)}\". Abra o Orb na ilha para ver o que dá para pedir.");
+    }
+
+    /// <summary>Quanto se espera pela segunda escuta. Passou disso, vale o que o PC entendeu.</summary>
+    internal static TimeSpan BetterLimit = TimeSpan.FromSeconds(6);
+
+    /// <summary>Há quem ouça de novo, com a permissão da pessoa: a fala livre da Microsoft, ou a IA dela com <see cref="AppSettings.OrbAiListens"/>.</summary>
+    bool Doubles => Own.Ready && ReferenceEquals(Online(), Own) && (Beyond().Ready || Settings.Current.OrbAiListens && Ai() is { Ready: true, Hears: true });
+
+    /// <summary>
+    /// O ouvido do PC é bom no chamado e nos pedidos da lista, e fraco em frase livre. O que ele não entendeu, dito a quem foi chamado, é
+    /// ouvido de novo por um reconhecedor grande, se a pessoa permitiu. O que é daqui (fechar programa, um nome da agenda, "sim") não sai do PC.
+    /// null = fica o texto que já havia.
+    /// </summary>
+    async Task<string?> BetterAsync(string text, byte[] wav, bool unsure, CancellationTokenSource ask)
+    {
+        if (unsure || !Doubles || OrbGrammar.Farewell(text) || OrbGrammar.Plain(text) is "sim" or "nao") return null;
+        var known = _grammar ??= Build();
+        bool body = Pending is { Confirm: false, Who.Length: > 0, Options.Count: 0 };
+        if (body ? known.Resolve(text) is { Command.Verb: OrbVerb.Cancel or OrbVerb.Dismiss } : Pending != null) return null;
+        bool message = !body && WhatsApp.Read(text, false) is { Text.Length: > 0 };
+        if (!body && !message && (known.Heard(text) != null || known.Understand(text) != null || OrbGrammar.Shutting(text) || Own.Guess is { } like && known.Quits(like) is { Length: > 0 }
+            || _timed is { } at && Environment.TickCount64 - at < 30_000 && OrbSense.Amended(text) != null)) return null;
+        using var soon = CancellationTokenSource.CreateLinkedTokenSource(ask.Token);
+        soon.CancelAfter(BetterLimit);
+        string? heard = null;
+        try { heard = Beyond().Ready ? await Beyond().HearAsync(wav, soon.Token) : await Ai().HearAsync(wav, soon.Token); }
+        catch (OrbAiException e) { Log.Write("orb: segunda escuta: " + e.Why.Title); }
+        catch (OperationCanceledException) when (!ask.IsCancellationRequested) { Log.Write("orb: segunda escuta: demorou"); }
+        if (_ask != ask) return null;
+        ask.CancelAfter(AskLimit);
+        Wait(AskLimit + TimeSpan.FromSeconds(5));
+        if (string.IsNullOrWhiteSpace(heard) || OrbGrammar.Plain(heard).Length == 0) return null;
+        // Quem ouviu de novo tem de concordar que era uma mensagem: o destinatário nunca some por causa de outra leitura.
+        if (message && WhatsApp.Read(heard, false) is not { Text.Length: > 0, Arg.Length: > 0 }) return null;
+        Log.Write($"orb: segunda escuta: {(OrbGrammar.Plain(heard) == OrbGrammar.Plain(text) ? "igual" : "outra leitura")}");
+        return heard;
+    }
+
+    /// <summary>"Valeu, era isso": responde e encerra a conversa. Sem o chamado pode ser da sala: só sai de cena.</summary>
+    void Bye(string text, bool unsure)
+    {
+        if (unsure || _wary)
+        {
+            if (_turns.Count > 0 && _turns[^1].Title is "" or "Pensando") _turns.RemoveAt(_turns.Count - 1);
+            Heard = ""; Reply = ("", "");
+            Rest();
+            return;
+        }
+        CloseEar();
+        Disarm();
+        _lastWord = true;
+        Say(OrbGrammar.Goodbye(text), "");
+    }
+
     async Task<(string, string)> SearchAsync(OrbAi ai, OrbCommand command, CancellationTokenSource ask)
     {
         Say("Pesquisando", command.Arg);
         string? found = await ai.SearchAsync(command.Arg, ask.Token);
         // Esta IA não pesquisa: o navegador, sim.
         if (found == null) return _ask == ask ? await Execute(command with { Verb = OrbVerb.Browse }) : default;
-        return (command.Arg, found.Length > 0 ? found : "Não encontrei uma resposta.");
+        return (command.Arg, _searched = found.Length > 0 ? found : "Não encontrei uma resposta.");
     }
 
     // ---------------- Ajuste contínuo ("vai diminuindo o brilho") ----------------
@@ -1389,6 +2127,42 @@ public sealed class OrbService
         }
     }
 
+    /// <summary>Qual das frases que o Windows ouviu vale, e com que certeza.</summary>
+    /// <param name="others">As outras possibilidades, da mais para a menos provável.</param>
+    /// <param name="awake">Já está atendendo: um chamado em segundo lugar não interessa, e trocar por ele apagaria o pedido.</param>
+    internal static (string Text, SpeechRecognitionConfidence Confidence) Choose(OrbGrammar grammar, string text, SpeechRecognitionConfidence confidence, Func<IEnumerable<string>> others, bool awake)
+    {
+        bool doubtful = confidence is SpeechRecognitionConfidence.Low or SpeechRecognitionConfidence.Rejected;
+        // O chamado pode ter ficado em segundo lugar, atrás de uma frase parecida: vale como incerto.
+        if (doubtful && !awake && grammar.Heard(text) is not { Called: true } && others().FirstOrDefault(o => grammar.Heard(o) is { Called: true }) is { } call)
+            return (call, SpeechRecognitionConfidence.Rejected);
+        // Dormindo, o que o Windows achou ser outra coisa é outra coisa: procurar um chamado no meio dela acordaria à toa.
+        if (awake && grammar.Heard(text) == null && others().FirstOrDefault(o => grammar.Heard(o) != null) is { } near)
+            return (near, confidence == SpeechRecognitionConfidence.Rejected ? confidence : SpeechRecognitionConfidence.Low);
+        return (text, confidence);
+    }
+
+    /// <summary>
+    /// Uma regra para o reconhecedor (<see cref="OrbGrammar.LevelRules"/>, <see cref="OrbGrammar.CallRules"/>). O Windows só a aceita
+    /// num arquivo. null = não deu para gravar: a lista de frases prontas entra no lugar.
+    /// </summary>
+    static async Task<Windows.Storage.StorageFile?> RuleAsync(string name, string rule)
+    {
+        try
+        {
+            string file = Path.Combine(Settings.Ephemeral ? Path.GetTempPath() : Settings.DataDir, $"orb-{name}.grxml");
+            if (!File.Exists(file) || File.ReadAllText(file) != rule) File.WriteAllText(file, rule);
+            return await Windows.Storage.StorageFile.GetFileFromPathAsync(file).AsTask().ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            if (!_noRules) Log.Write($"orb: a regra \"{name}\" não pôde ser gravada: {e.Message}");
+            _noRules = true;
+            return null;
+        }
+    }
+    static bool _noRules;
+
     static Task<string?> SpokenAsync() =>
         Task.Run(() => SpeechHelp.Pick(SpeechHelp.Language, SpeechRecognizer.SupportedGrammarLanguages.Select(l => l.LanguageTag)));
 
@@ -1399,13 +2173,19 @@ public sealed class OrbService
         catch (Exception e) { Log.Write(e); }       // o primeiro pedido tenta de novo e explica
     }
 
+    /// <summary>Ilha de teste usada com o mouse de verdade: um clique no Mini Orb não pode abrir o microfone de quem está na sala.</summary>
+    internal bool Shut { get; set; }
+    internal int Kept { get; private set; }
+
     internal async Task StartAsync()
     {
+        if (Shut) { Kept++; Awake = _opening = false; return; }
         var token = _requests.Request(true);
         _retryT.Stop();
         Error = null; Fix = SpeechFix.None;
         _grammarOf = Expected();
-        var grammar = _grammar = _grammarOf == NamesOnly ? OrbGrammar.Answers(People().Concat(OrbGrammar.Names)) : Build();
+        bool names = _grammarOf == NamesOnly;
+        var grammar = _grammar = names ? OrbGrammar.Answers(People().Concat(OrbGrammar.Names)) : Build();
         NotifyChanged();
         try { await _requests.Gate.WaitAsync(token).ConfigureAwait(false); }
         catch (OperationCanceledException) { return; }
@@ -1413,8 +2193,27 @@ public sealed class OrbService
         try
         {
             token.ThrowIfCancellationRequested();
+            // O ouvido próprio leva uns 3 s para carregar: abrir o do Windows só por esse tempo custaria a memória dos dois.
+            if (_attached && _asked && LocalEar.Here && !Own.Ready) await Own.LoadAsync().WaitAsync(LoadLimit, token).ConfigureAwait(false);
             // Perguntar antes evita a exceção do construtor, e outra variante da mesma língua já serve.
-            string? spoken = await SpokenAsync().ConfigureAwait(false);
+            bool own = Own.Ready;
+            if (own)
+            {
+                var (expected, make) = await CaptureRequests.OnUiAsync(() => (Expected(), Gather()), token).ConfigureAwait(false);
+                Teach(make());
+                var mine = make();
+                await CaptureRequests.OnUiAsync(() => { if (_requests.Current(token)) (_grammarOf, _grammar) = (expected, mine); return 0; }, token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+            }
+            string? spoken = own ? null : await SpokenAsync().ConfigureAwait(false);
+            if (own || spoken == null && Online().Ready)
+            {
+                // Com o ouvido próprio, ou sem o português do Windows, quem ouve o pedido é a fala livre. Sem o próprio, o chamado fica com a voz ensinada.
+                StopCore();
+                Unaided = Listening = true;
+                CaptureRequests.Notify(() => { if (_requests.Current(token) && Awake && _opening) Attend("Pode falar"); });
+                return;
+            }
             if (spoken == null) { Fail(token, SpeechHelp.MissingLanguage); return; }
             var engine = EngineAsync(spoken);
             if (!engine.IsCompleted)
@@ -1426,14 +2225,26 @@ public sealed class OrbService
             await engine.WaitAsync(LoadLimit, token).ConfigureAwait(false);
             Preparing = false;
             // No pool de propósito (ver EngineAsync).
-            var comp = await Task.Run(() =>
+            Recognition? made = null;
+            var making = Task.Run(() =>
             {
                 var rec = new SpeechRecognizer(new Windows.Globalization.Language(spoken));
-                next = new Recognition(rec, token);
-                rec.Constraints.Add(new SpeechRecognitionListConstraint(OrbGrammar.CallLines, "chamado") { Probability = Ear.Knows ? SpeechRecognitionConstraintProbability.Max : SpeechRecognitionConstraintProbability.Default });
-                rec.Constraints.Add(new SpeechRecognitionListConstraint(grammar.Lines(), "orb"));
+                made = new Recognition(rec, token);
+                // Com a saída "outra coisa", o nome de alguém sumiria nela: na pergunta "Para quem?" vai a lista simples.
+                var calls = names ? null : RuleAsync("chamado", OrbGrammar.CallRules).GetAwaiter().GetResult();
+                rec.Constraints.Add(calls != null ? new SpeechRecognitionGrammarFileConstraint(calls, "chamado")
+                    : new SpeechRecognitionListConstraint(OrbGrammar.CallLines, "chamado"));
+                if (!names) Filtered = calls != null;
+                var levels = names ? null : RuleAsync("ajustes", OrbGrammar.LevelRules).GetAwaiter().GetResult();
+                rec.Constraints.Add(new SpeechRecognitionListConstraint(grammar.Lines(levels == null), "orb"));
+                if (levels != null) rec.Constraints.Add(new SpeechRecognitionGrammarFileConstraint(levels, "ajuste"));
                 return rec.CompileConstraintsAsync().AsTask(token);
-            }, token).WaitAsync(OpenLimit, token).ConfigureAwait(false);
+            }, token);
+            SpeechRecognitionCompilationResult comp;
+            try { comp = await making.WaitAsync(OpenLimit, token).ConfigureAwait(false); }
+            // Passou do prazo: ela ainda pode nascer, e o microfone e a memória ficariam com uma sessão que ninguém mais usa.
+            catch { _ = making.ContinueWith(_ => Release(made), TaskScheduler.Default); throw; }
+            next = made;
             token.ThrowIfCancellationRequested();
             if (comp.Status != SpeechRecognitionResultStatus.Success)
             {
@@ -1451,16 +2262,10 @@ public sealed class OrbService
             void OnResult(SpeechContinuousRecognitionSession session, SpeechContinuousRecognitionResultGeneratedEventArgs e)
             {
                 if (e.Result.Status != SpeechRecognitionResultStatus.Success) return;
-                string text = e.Result.Text;
-                var confidence = e.Result.Confidence;
                 var length = e.Result.PhraseDuration;
-                // O chamado pode ter ficado em segundo lugar, atrás de uma frase parecida: vale como incerto.
-                if (confidence is SpeechRecognitionConfidence.Low or SpeechRecognitionConfidence.Rejected && grammar.Resolve(text) is not { Called: true }
-                    && e.Result.GetAlternates(4).FirstOrDefault(a => grammar.Resolve(a.Text) is { Called: true }) is { } other)
-                    (text, confidence) = (other.Text, SpeechRecognitionConfidence.Rejected);
-                else if (grammar.Resolve(text) == null && e.Result.GetAlternates(4).FirstOrDefault(a => grammar.Resolve(a.Text) != null) is { } near)
-                    (text, confidence) = (near.Text, confidence == SpeechRecognitionConfidence.Rejected ? confidence : SpeechRecognitionConfidence.Low);
-                CaptureRequests.Notify(() => { if (IsCurrent(active)) { Raw?.Invoke(text, confidence); Catch(text, confidence, length); } });
+                var (text, confidence) = Choose(grammar, e.Result.Text, e.Result.Confidence, () => e.Result.GetAlternates(4).Select(a => a.Text), Awake);
+                double raw = e.Result.RawConfidence;
+                CaptureRequests.Notify(() => { if (IsCurrent(active)) { _raw = raw; Raw?.Invoke(text, confidence); Catch(text, confidence, length); } });
             }
             void OnEnd(SpeechContinuousRecognitionSession _, SpeechContinuousRecognitionCompletedEventArgs e) => OnCompleted(active, e.Status);
             active.Session.ResultGenerated += OnResult;
@@ -1474,6 +2279,7 @@ public sealed class OrbService
             await active.Session.StartAsync().AsTask(token).WaitAsync(OpenLimit, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             Listening = true;
+            _logged = 0;
             // Só agora o tempo do pedido começa: a carga da primeira vez não pode gastá-lo.
             CaptureRequests.Notify(() => { if (IsCurrent(active) && Awake && _opening) Attend("Pode falar"); });
         }
@@ -1484,7 +2290,8 @@ public sealed class OrbService
         }
         catch (Exception e)
         {
-            Log.Write(e);
+            // "Escutar sempre" tenta de novo a cada 30 s: o mesmo erro entra uma vez no Diagnóstico, não 120 por hora.
+            if (_logged != e.HResult) { _logged = e.HResult; Log.Write(e); }
             Fail(token, SpeechHelp.Explain(e));
             StopCore();
         }
@@ -1542,12 +2349,22 @@ public sealed class OrbService
     }
 
     internal Task StopAsync() => StopRequestedAsync(false);
+    /// <summary>A parte da saída que só vale na thread da interface: a página da transcrição recusa outra thread, e ficava aberta.</summary>
+    internal void Detach()
+    {
+        if (!_attached) return;
+        _attached = false;
+        Settings.ChangedKind -= OnSettings; Svc.Contacts.Changed -= Sync;
+        Svc.OnlineEar.Close();
+    }
+
     public Task ShutdownAsync()
     {
-        if (_attached) { _attached = false; Settings.ChangedKind -= OnSettings; Svc.Contacts.Changed -= Sync; }
+        Detach();
         Drop();
         _retryT.Stop(); _watchT.Stop();
         Ear.Run(false);
+        Own.Unload();
         _level?.Dispose(); _level = null;
         return StopRequestedAsync(true);
     }
@@ -1566,7 +2383,7 @@ public sealed class OrbService
     {
         var active = _recognition;
         _recognition = null;
-        Listening = false;
+        Unaided = Listening = false;
         Release(active);
     }
 

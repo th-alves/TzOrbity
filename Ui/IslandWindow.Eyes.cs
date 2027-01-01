@@ -9,6 +9,7 @@ public sealed partial class IslandWindow
 
     (bool playing, bool low, bool idle, DateTime finished)? _eyeSample;
     long _nextAmbientEye, _ambientUntil;
+    bool _eyeLoading;
     EyeMood? _ambientEye;
 
     void OnEyeSignal() => Dispatcher.InvokeAsync(ObserveEyeEvents);
@@ -25,6 +26,19 @@ public sealed partial class IslandWindow
         _eyeSample = (playing, low, idle, finished);
         long now = Environment.TickCount64;
 
+        // Recolhida, quem percebe é o Mini Orb: ele guarda a novidade até poder reagir.
+        if (previous is { } old && _st != St.Expanded && !EyesQuiet)
+        {
+            OrbNews? news = low && !old.low ? OrbNews.BatteryLow
+                : S.WatchDownloads && Svc.Downloads.JustFinished && finished != old.finished ? OrbNews.DownloadDone
+                : old.idle && !idle ? OrbNews.UserBack
+                : playing != old.playing && Svc.Media.HasSession ? (playing ? OrbNews.MusicOn : OrbNews.MusicOff)
+                : _dlOn && !_eyeLoading ? OrbNews.DownloadOn : null;
+            _eyeLoading = _dlOn;
+            if (news is { } heard && TellMiniOrb(heard)) { _ambientEye = null; return; }
+        }
+        _eyeLoading = _dlOn;
+
         // Durante o foco, consuma as mudanças sem reproduzi-las depois.
         if (previous is not { } last || !IsVisible || _asleep || !ShowTopEyes ||
             !S.Animate || Game.QuietAnimations || EyesQuiet || _palette.Visibility == Visibility.Visible ||
@@ -34,7 +48,7 @@ public sealed partial class IslandWindow
             return;
         }
 
-        // A faixa da agenda e o HUD podem ocupar temporariamente a pílula.
+        // Retenha a reação enquanto a ilha está em transição ou o HUD está aberto.
         if (now >= _ambientUntil) _ambientEye = null;
         EyeMood? mood = low && !last.low ? EyeMood.Sleepy
             : S.WatchDownloads && Svc.Downloads.JustFinished && finished != last.finished ? EyeMood.Happy
@@ -97,7 +111,7 @@ public sealed partial class IslandWindow
     void OnEyeAccent(object? sender, EventArgs e)
     {
         _topEyes.InvalidateVisual();
-        _eyes.InvalidateVisual();
+        _miniOrb.InvalidateVisual();
     }
 
     // A esfera já encurta e inclina os olhos conforme o olhar; aqui só entram a expressão e a piscada natural.
@@ -145,9 +159,10 @@ public sealed partial class IslandWindow
         if (!_blinking) MotionHost.Detach(this);
     }
 
-    bool CanBlink => !RenderOnly && !_introOn && IsVisible && !_asleep && (_st == St.Collapsed || _st == St.Expanded) && ShowTopEyes && !Game.QuietAnimations
+    bool CanBlink => !RenderOnly && !_introOn && IsVisible && !_asleep && ShowTopEyes && !Game.QuietAnimations
         && _phase == Phase.Settled && S.Animate
-        && !_hudT.IsEnabled && _hud.Opacity <= .001 && (_st == St.Expanded || _live != Live.Agenda);
+        && !_hudT.IsEnabled && _hud.Opacity <= .001
+        && _st == St.Expanded;
 
     /// <summary>Trabalho ou jogo em primeiro plano: só pisca, com o dobro do intervalo.</summary>
     bool EyesQuiet => _noExpand || Svc.Focus.Pomo.Running;
@@ -168,17 +183,11 @@ public sealed partial class IslandWindow
         MotionHost.Attach(this);
     }
 
-    /// <summary>Depois da batida do cometa. O primeiro quadro (já fechado) é pintado aqui para o relógio não piscar na pílula.</summary>
+    /// <summary>Pinta o primeiro quadro do despertar, com os olhos fechados, após o impacto do cometa.</summary>
     void WakeEyes()
     {
         StartEyeMood(EyeMood.Wake);
-        if (_blinking && _mood == EyeMood.Wake) PaintBlink(_blinkTime = .04);
-    }
-
-    /// <summary>Olhos curiosos: o ponteiro pousou na pílula recolhida e eles olham para o cursor.</summary>
-    void PeekCurious()
-    {
-        if (_st == St.Collapsed && _palette.Visibility != Visibility.Visible) StartEyeMood(EyeMood.Curious);   // StartEyeMood exige recolhida e parada
+        if (_blinking && _mood == EyeMood.Wake) PaintBlink(_blinkTime = .04 / _moodSpeed);
     }
 
     /// <summary>Reação curta (tarefa concluída, timer finalizado): fica pendente até a pílula estar parada.</summary>
@@ -193,8 +202,8 @@ public sealed partial class IslandWindow
     }
 
     // Os dois eventos nascem na thread da interface (DispatcherTimer e ações das páginas); React é que adia.
-    void OnFocusFinished() { FlashEdge(); React(EyeMood.Startled); }
-    void OnTaskCompleted(TaskItem _) => React(EyeMood.Happy);
+    void OnFocusFinished() { FlashEdge(); if (!TellMiniOrb(OrbNews.TimerDone)) React(EyeMood.Startled); }
+    void OnTaskCompleted(TaskItem _) { if (!TellMiniOrb(OrbNews.TaskDone)) React(EyeMood.Happy); }
 
     void TryStartPending()
     {
@@ -218,36 +227,25 @@ public sealed partial class IslandWindow
     void PaintBlink(double elapsed)
     {
         bool curious = _mood == EyeMood.Curious;
-        var (open, alpha, gaze, happy, squint) = Tz.Blink.Sample(_mood, elapsed * _moodSpeed, curious ? _peekX : _moodGaze);
+        double target = curious ? _peekX : _moodGaze;
+        var (open, alpha, gaze, happy, squint) = Tz.Blink.Sample(_mood, elapsed * _moodSpeed, target);
         // Piscada e espiada vão de -1 a 1; o olhar delas para no mesmo alcance de quem segue o cursor.
         if (_mood is EyeMood.Blink or EyeMood.Glance) gaze *= Tz.Eyes.Far;
-        if (_st == St.Expanded)
-        {
-            PaintTopEyes(1 + (open - 1) * alpha, happy * alpha, squint * alpha, gaze * alpha);
-            return;
-        }
-        // Com atividade lateral, os olhos usam todo o vão entre a capa, o espectro e o tempo.
-        double half = _mini.Width / 2 - LiveEyeGap;
-        if (_live == Live.None) _eyes.SetRoom(double.PositiveInfinity, double.PositiveInfinity);
-        else _eyes.SetRoom(half - _liveL.DesiredSize.Width, half - _liveR.DesiredSize.Width);
-        _eyes.SetPose(open, gaze, happy, squint, curious ? _peekY * alpha : 0);
-        _eyes.Opacity = alpha;
-        _miniClock.Opacity = 1 - alpha;
+        var openness = 1 + (open - 1) * alpha;
+        if (_st == St.Expanded) PaintTopEyes(openness, happy * alpha, squint * alpha, gaze * alpha);
     }
 
-    const double LiveEyeGap = 6;   // respiro entre a ponta do olho e o vizinho (DIP)
     double _moodGazeY;
     double _peekX, _peekY, _peekVx, _peekVy;   // olhar curioso suavizado pela mola do olhar
 
-    /// <summary>Olhar curioso: direção do cursor em relação ao centro da pílula; longe dela, fica o último olhar.</summary>
+    /// <summary>Direção do cursor a partir do rosto. Fora da janela, mantém o último olhar.</summary>
     (double X, double Y) CursorEyeGaze()
     {
         var last = (double.IsFinite(_moodGaze) ? _moodGaze : 0, _moodGazeY);
         if (!Native.GetCursorPos(out var pt) || _hwnd == IntPtr.Zero) return last;
         var p = PointFromScreen(new Point(pt.X, pt.Y));
         if (p.Y < -60 || p.Y > Height + 60) return last;
-        var aim = EyeBall.Aim(p.X - Width / 2, p.Y - (_island.Margin.Top + S.CollapsedHeight / 2),
-            Math.Max(30, CollapsedWidthNow * .6));
+        var aim = EyeBall.Aim(p.X - Width / 2, p.Y - (_island.Margin.Top + S.CollapsedHeight / 2), Math.Max(30, CollapsedWidthNow * .6));
         (_moodGaze, _moodGazeY) = aim;
         return aim;
     }
@@ -269,9 +267,7 @@ public sealed partial class IslandWindow
         if (!_blinking) return;
         _blinking = false;
         MotionHost.Detach(this);
-        _eyes.Opacity = 0;
         PaintTopEyes();
-        _miniClock.Opacity = 1;
     }
 
     bool IFrameSink.Step(double dt)
@@ -284,8 +280,11 @@ public sealed partial class IslandWindow
             if (_pendingMood.HasValue) Dispatcher.InvokeAsync(TryStartPending, DispatcherPriority.Background);
             return false;
         }
-        if (_mood == EyeMood.Curious) StepPeek(dt);
-        PaintBlink(_blinkTime);
+        if (_st == St.Expanded)
+        {
+            if (_mood == EyeMood.Curious) StepPeek(dt);
+            PaintBlink(_blinkTime);
+        }
         return true;
     }
 }

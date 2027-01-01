@@ -27,20 +27,26 @@ public partial class IslandWindow
     }
 
     readonly DispatcherTimer _helloT = new() { Interval = TimeSpan.FromSeconds(2) };
+    int _hellos;
 
     /// <summary>
     /// Quem acabou de instalar vê só uma pílula com a hora. Um convite por abertura, enquanto a apresentação não terminar;
-    /// quem abrir a ilha antes já a encontra lá.
+    /// quem abrir a ilha antes já a encontra lá. Quem atualizou é chamado só para a pergunta que falta.
     /// </summary>
     internal void WatchWelcome(bool harness = false)
     {
-        if (!Settings.OnlinePending || RenderOnly || Settings.Ephemeral && !harness) return;
+        if (!Settings.OnlinePending && !Settings.AlertsPending || RenderOnly || Settings.Ephemeral && !harness) return;
         _helloT.Tick += (_, _) =>
         {
-            if (!Settings.OnlinePending || _st == St.Expanded || _closed) { _helloT.Stop(); return; }
+            bool first = Settings.OnlinePending;
+            if (!first && !Settings.AlertsPending || _st == St.Expanded || _closed) { _helloT.Stop(); return; }
+            // Sem acesso aos avisos do Windows não há por que chamar; ele leva alguns segundos para responder.
+            if (!first && !harness && !Svc.WinNotifs.Active) { if (++_hellos > 30) _helloT.Stop(); return; }
             if (_st != St.Collapsed || _introOn || _cometIntro != null || Visibility != Visibility.Visible || Hub.HoldActive || !S.IsOn("home")) return;
             _helloT.Stop();
-            ShowBanner(new InboxItem { Source = "Boas-vindas", Title = "Sua ilha está pronta", Text = "Clique aqui para conhecer.", Action = "welcome" });
+            ShowBanner(first
+                ? new InboxItem { Source = "Boas-vindas", Title = "Sua ilha está pronta", Text = "Clique aqui para conhecer.", Action = "welcome" }
+                : new InboxItem { Source = "Avisos", Title = "Onde você quer ver os avisos?", Text = "Clique aqui para escolher.", Action = "welcome" });
         };
         _helloT.Start();
     }

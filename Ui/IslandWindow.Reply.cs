@@ -26,6 +26,9 @@ public sealed partial class IslandWindow
         Chat.Picked += name => _ = SendReply(name);
         Chat.OpenApp += () => { WhatsApp.Show(); CloseBanner(); };
         Chat.Box.GotKeyboardFocus += (_, _) => { if (Replying) StayForReply(); };
+        Chat.Approved += () => _ = Svc.Orb.ConfirmAsync();
+        Chat.Dropped += () => Svc.Orb.Refuse();
+        Chat.Amended += AmendLetter;
         _banner.Resized += FitBanner;
     }
 
@@ -120,7 +123,9 @@ public sealed partial class IslandWindow
         {
             // O cartão já saiu de cena: só o que deu errado precisa ser contado.
             if (found.Pick is not (WhatsAppPick.Sent or WhatsAppPick.Opened))
-                Hub.Notify("WhatsApp", found.Pick == WhatsAppPick.Several ? $"Há mais de um contato {it.Reply}" : title, "Sua resposta está guardada. Abra o aviso para tentar de novo.", reply: it.Reply, icon: AppLogo.For(WhatsApp.AppId));
+                Hub.Notify("WhatsApp", found.Pick == WhatsAppPick.Several ? $"Há mais de um contato {it.Reply}" : title,
+                    // Tentar de novo sem olhar poderia mandar a mesma mensagem duas vezes.
+                    found.Pick == WhatsAppPick.Unsure ? text + " Confira antes de reenviar." : "Sua resposta está guardada. Abra o aviso para tentar de novo.", reply: it.Reply, icon: AppLogo.For(WhatsApp.AppId), appId: WhatsApp.AppId);
             return;
         }
         ShowOutcome(found, title, text, it);

@@ -32,17 +32,6 @@ public sealed class IconHost : Viewbox
     }
     public Brush Stroke { get => _p.Stroke; set => _p.Stroke = value; }
 
-    /// <summary>Caixa da TINTA do desenho dentro da própria caixa do ícone (o Viewbox escala o Canvas 24×24
-    /// com o mesmo fator nos dois eixos, então a tinta não começa no canto). Serve para centralizar pelo desenho.
-    /// </summary>
-    public Rect InkBox()
-    {
-        var b = _p.Data.Bounds;
-        double t = _p.StrokeThickness;
-        double s = Math.Min(Width, Height) / 24.0;
-        double ox = (Width - 24 * s) / 2, oy = (Height - 24 * s) / 2;
-        return new Rect(ox + (b.X - t / 2) * s, oy + (b.Y - t / 2) * s, (b.Width + t) * s, (b.Height + t) * s);
-    }
 }
 
 public static class Ico
@@ -78,6 +67,9 @@ public static class Ico
         ["mic"] = "M12 2 a3 3 0 0 0 -3 3 v7 a3 3 0 0 0 6 0 V5 a3 3 0 0 0 -3 -3 z M19 10 v2 a7 7 0 0 1 -14 0 v-2 M12 19 v3",
         ["gear"] = "M12.22 2 h-.44 a2 2 0 0 0 -2 2 v.18 a2 2 0 0 1 -1 1.73 l-.43 .25 a2 2 0 0 1 -2 0 l-.15 -.08 a2 2 0 0 0 -2.73 .73 l-.22 .38 a2 2 0 0 0 .73 2.73 l.15 .1 a2 2 0 0 1 1 1.72 v.51 a2 2 0 0 1 -1 1.74 l-.15 .09 a2 2 0 0 0 -.73 2.73 l.22 .38 a2 2 0 0 0 2.73 .73 l.15 -.08 a2 2 0 0 1 2 0 l.43 .25 a2 2 0 0 1 1 1.73 V20 a2 2 0 0 0 2 2 h.44 a2 2 0 0 0 2 -2 v-.18 a2 2 0 0 1 1 -1.73 l.43 -.25 a2 2 0 0 1 2 0 l.15 .08 a2 2 0 0 0 2.73 -.73 l.22 -.39 a2 2 0 0 0 -.73 -2.73 l-.15 -.08 a2 2 0 0 1 -1 -1.74 v-.5 a2 2 0 0 1 1 -1.74 l.15 -.09 a2 2 0 0 0 .73 -2.73 l-.22 -.38 a2 2 0 0 0 -2.73 -.73 l-.15 .08 a2 2 0 0 1 -2 0 l-.43 -.25 a2 2 0 0 1 -1 -1.73 V4 a2 2 0 0 0 -2 -2 z M12 9 a3 3 0 1 0 0 6 a3 3 0 0 0 0 -6 z",
         ["settings"] = "M4 6 h10 M18 6 h2 M4 12 h4 M12 12 h8 M4 18 h12 M20 18 h0 M16 4 v4 M10 10 v4 M18 16 v4",
+        ["restore"] = "M3 12 a9 9 0 1 0 9 -9 a9.75 9.75 0 0 0 -6.74 2.74 L3 8 M3 3 v5 h5",
+        ["undo"] = "M9 14 L4 9 l5 -5 M4 9 h10.5 a5.5 5.5 0 0 1 0 11 H11",
+        ["gauge"] = "M12 14 l4 -4 M3.34 19 a10 10 0 1 1 17.32 0",
         ["pulse"] = "M2 12 h3 l2.5 -6.5 l3.5 13 l3 -8.5 l2 2 h6",
         // ---- Sistema
         ["wifi"] = "M12 20 h.01 M2 8.82 a15 15 0 0 1 20 0 M5 12.859 a10 10 0 0 1 14 0 M8.5 16.429 a5 5 0 0 1 7 0",
@@ -106,6 +98,9 @@ public static class Ico
         ["pen-tool"] = "M15.707 21.293 a1 1 0 0 1 -1.414 0 l-1.586 -1.586 a1 1 0 0 1 0 -1.414 l5.586 -5.586 a1 1 0 0 1 1.414 0 l1.586 1.586 a1 1 0 0 1 0 1.414 z M18 13 l-1.375 -6.874 a1 1 0 0 0 -.746 -.776 L3.235 2.028 a1 1 0 0 0 -1.207 1.207 L5.35 15.879 a1 1 0 0 0 .776 .746 L13 18 M2.3 2.3 l7.286 7.286 M11 13 a2 2 0 1 0 0 -4 a2 2 0 0 0 0 4 z",
         ["contrast"] = "M12 22 a10 10 0 1 0 0 -20 a10 10 0 0 0 0 20 z M12 18 a6 6 0 0 0 0 -12 v12 z",
         ["clock"] = "M12 22 a10 10 0 1 0 0 -20 a10 10 0 0 0 0 20 z M12 6 v6 l4 2",
+        ["ethernet"] = "M5 4 h14 a2 2 0 0 1 2 2 v12 a2 2 0 0 1 -2 2 H5 a2 2 0 0 1 -2 -2 V6 a2 2 0 0 1 2 -2 z M8 16 v-4 h2 v-1.5 h4 V12 h2 v4 z M8 4 v3 M12 4 v3 M16 4 v3",
+        ["sync"] = "M3 12 a9 9 0 0 1 9 -9 a9.75 9.75 0 0 1 6.74 2.74 L21 8 M21 3 v5 h-5 M21 12 a9 9 0 0 1 -9 9 a9.75 9.75 0 0 1 -6.74 -2.74 L3 16 M8 16 H3 v5",
+        ["link"] = "M10 13 a5 5 0 0 0 7.54 .54 l3 -3 a5 5 0 0 0 -7.07 -7.07 l-1.72 1.71 M14 11 a5 5 0 0 0 -7.54 -.54 l-3 3 a5 5 0 0 0 7.07 7.07 l1.71 -1.71",
         ["globe"] = "M12 22 a10 10 0 1 0 0 -20 a10 10 0 0 0 0 20 z M2 12 h20 M12 2 a14.5 14.5 0 0 0 0 20 a14.5 14.5 0 0 0 0 -20",
         ["battery"] = "M4 7 h12 a2 2 0 0 1 2 2 v6 a2 2 0 0 1 -2 2 H4 a2 2 0 0 1 -2 -2 V9 a2 2 0 0 1 2 -2 z M22 11 v2",
         ["file-text"] = "M15 2 H6 a2 2 0 0 0 -2 2 v16 a2 2 0 0 0 2 2 h12 a2 2 0 0 0 2 -2 V7 z M14 2 v4 a2 2 0 0 0 2 2 h4 M10 9 H8 M16 13 H8 M16 17 H8",
@@ -117,6 +112,12 @@ public static class Ico
         ["chevron-right"] = "M9 6 l6 6 l-6 6",
         ["chevron-up"] = "M6 15 l6 -6 l6 6",
         ["chevron-down"] = "M6 9 l6 6 l6 -6",
+        ["discord"] = "M8.6 5 C7 5.3 5.6 5.8 4.4 6.5 C2.4 9.8 1.7 13.4 2 17 C3.6 18.2 5.3 19 7.1 19.5 L8.4 17.4 C10.8 18.1 13.2 18.1 15.6 17.4 L16.9 19.5 C18.7 19 20.4 18.2 22 17 C22.3 13.4 21.6 9.8 19.6 6.5 C18.4 5.8 17 5.3 15.4 5 L14.6 6.6 C12.9 6.3 11.1 6.3 9.4 6.6 Z M9 12.4 h.01 M15 12.4 h.01",
+        ["mic-off"] = "M3 3 l18 18 M15 9.4 V6 a3 3 0 0 0 -5.9 -.7 M9 9 v3 a3 3 0 0 0 5.1 2.1 M19 11 v1 a7 7 0 0 1 -.6 2.8 M5 11 v1 a7 7 0 0 0 11 5.7 M12 19 v3",
+        ["headphones-off"] = "M3 3 l18 18 M3 14 h3 a2 2 0 0 1 2 2 v3 a2 2 0 0 1 -2 2 H5 a2 2 0 0 1 -2 -2 v-7 a9 9 0 0 1 2.6 -6.4 M8.5 3.7 A9 9 0 0 1 21 12 v6 M16 16 v3 a2 2 0 0 0 2 2 h1",
+        ["share-screen"] = "M13 4 H5 a2 2 0 0 0 -2 2 v9 a2 2 0 0 0 2 2 h14 a2 2 0 0 0 2 -2 v-4 M8 21 h8 M12 17 v4 M17 3 h4 v4 M21 3 l-7 7",
+        ["hang-up"] = "M3.2 14.6 c-.9 -.9 -1 -2.3 -.2 -3.4 C5 8.6 8.4 7.2 12 7.2 s7 1.4 9 4 c.8 1.1 .7 2.5 -.2 3.4 l-.9 .8 c-.6 .6 -1.5 .7 -2.2 .2 l-2 -1.4 c-.5 -.4 -.8 -1 -.7 -1.7 l.1 -1.3 c-2 -.6 -4.2 -.6 -6.2 0 l.1 1.3 c.1 .7 -.2 1.3 -.7 1.7 l-2 1.4 c-.7 .5 -1.6 .4 -2.2 -.2 z",
+        ["dots"] = "M5 12 h.01 M12 12 h.01 M19 12 h.01",
         ["grip"] = "M9 6 h.01 M9 12 h.01 M9 18 h.01 M15 6 h.01 M15 12 h.01 M15 18 h.01",
         // ---- v2.4
         ["clipboard"] = "M8 2 h8 a1 1 0 0 1 1 1 v2 a1 1 0 0 1 -1 1 H8 a1 1 0 0 1 -1 -1 V3 a1 1 0 0 1 1 -1 z M16 4 h2 a2 2 0 0 1 2 2 v14 a2 2 0 0 1 -2 2 H6 a2 2 0 0 1 -2 -2 V6 a2 2 0 0 1 2 -2 h2",
@@ -148,6 +149,8 @@ public static class Ico
         ["minus"] = "M5 12 h14",
         ["check-circle"] = "M12 22 a10 10 0 1 0 0 -20 a10 10 0 0 0 0 20 z M8 12.5 l2.7 2.7 L16 9.5",
         ["bell"] = "M6 8 a6 6 0 0 1 12 0 c0 7 3 9 3 9 H3 s3 -2 3 -9 M10.3 21 a1.94 1.94 0 0 0 3.4 0",
+        ["moon"] = "M21 12.8 A9 9 0 1 1 11.2 3 a7 7 0 0 0 9.8 9.8 z",
+        ["reply"] = "M9 17 l-5 -5 5 -5 M20 18 v-2 a4 4 0 0 0 -4 -4 H4",
         ["drop"] = "M12 22 a7 7 0 0 0 7 -7 c0 -2 -1 -3.9 -3 -5.5 s-3.5 -3.5 -4 -7.5 c-.5 4 -2 5.9 -4 7.5 S5 13 5 15 a7 7 0 0 0 7 7 z",
         // ---- Clima (traço único, no lugar dos emojis coloridos)
         ["partly"] = "M12 2 v2 M5.2 5.2 l1.4 1.4 M2 12 h2 M19 5.2 l-1.4 1.4 M17.5 19 H9 a7 7 0 1 1 6.71 -9 h1.79 a4.5 4.5 0 1 1 0 9 z",
@@ -185,7 +188,7 @@ public static class Ico
         ["Timer"] = "timer", ["Foco"] = "hourglass", ["Tarefas"] = "pen",
         ["Água"] = "drop", ["Downloads"] = "download", ["Capturas"] = "image", ["Bateria"] = "battery",
         ["Atualização"] = "download", ["Novidades"] = "sparkle", ["Boas-vindas"] = "sparkle", ["Atalhos"] = "zap", ["Área de transferência"] = "clipboard",
-        ["Captura rápida"] = "pen", ["Agenda"] = "calendar", ["TzOrbity"] = "info", ["Orb"] = "orb"
+        ["Captura rápida"] = "pen", ["Anotação rápida"] = "pen", ["Agenda"] = "calendar", ["TzOrbity"] = "info", ["Orb"] = "orb"
     };
 
     public static string Path(string id) => D.TryGetValue(id, out var d) ? d : D["music"];
@@ -244,45 +247,4 @@ public static class Ico
         VideoPlatform.Dailymotion => "Dailymotion",
         _ => ""
     };
-}
-
-/// <summary>
-/// Ícone de bateria moderno: contorno fino arredondado, preenchimento proporcional à carga (verde carregando, laranja/vermelho
-/// quando baixa) e um raio sobre o preenchimento quando está carregando. Desenhado em código, nítido em qualquer tamanho.
-/// </summary>
-public sealed class BatteryGlyph : FrameworkElement
-{
-    static readonly Geometry Bolt = Geometry.Parse("M13 2 L5.5 13 H11 L10 22 L18.5 10 H13 Z");
-    int _pct = 100; bool _charging;
-
-    public BatteryGlyph() { Width = 34; Height = 18; IsHitTestVisible = false; }
-
-    public void Set(int percent, bool charging)
-    {
-        percent = Math.Clamp(percent, 0, 100);
-        if (percent == _pct && charging == _charging) return;
-        _pct = percent; _charging = charging; InvalidateVisual();
-    }
-
-    protected override void OnRender(DrawingContext dc)
-    {
-        double w = ActualWidth, h = ActualHeight, nub = Math.Max(2.5, h * 0.16), bw = w - nub - 1, bh = h - 1;
-        var edge = new Pen(K.Muted, Math.Max(1.2, h * 0.075)) { LineJoin = PenLineJoin.Round };
-        double r = h * 0.3;
-        dc.DrawRoundedRectangle(null, edge, new Rect(0.5, 0.5, bw, bh), r, r);
-        dc.DrawRoundedRectangle(K.Muted, null, new Rect(bw + 1.5, h * 0.34, nub - 0.5, h * 0.32), nub / 2, nub / 2);
-
-        Brush fill = _charging ? K.Green : _pct <= 15 ? K.Red : _pct <= 30 ? K.Orange : K.White;
-        double pad = h * 0.16, iw = (bw - pad * 2) * Math.Max(0.04, _pct / 100.0), ih = bh - pad * 2;
-        dc.DrawRoundedRectangle(fill, null, new Rect(0.5 + pad, 0.5 + pad, iw, ih), Math.Max(1.5, r - pad * 0.8), Math.Max(1.5, r - pad * 0.8));
-
-        if (_charging)
-        {
-            double s = h * 0.7 / 24;
-            dc.PushTransform(new TranslateTransform(bw / 2 + 0.5 - 12 * s, h / 2 - 12 * s));
-            dc.PushTransform(new ScaleTransform(s, s));
-            dc.DrawGeometry(K.Ink, new Pen(Brushes.Transparent, 0), Bolt);
-            dc.Pop(); dc.Pop();
-        }
-    }
 }

@@ -106,6 +106,8 @@ public sealed class CameraService
     /// <summary>Formato pedido; null = automático (o que o Windows escolher).</summary>
     public CameraFormat? Format { get => _format as CameraFormat?; private set => _format = value; }
     volatile object? _format;      // numa referência só: é escrito fora da thread da UI, que o lê
+    /// <summary>Por que a câmera parou sozinha; null = não parou.</summary>
+    public string? Problem { get; private set; }
     public event Action? FrameUpdated;
     public event Action? StateChanged;
 
@@ -130,6 +132,7 @@ public sealed class CameraService
     public Task<string?> StartAsync(string? deviceId)
     {
         _requestedDeviceId = deviceId;
+        Problem = null;
         return StartRequestedAsync(deviceId, Format);
     }
 
@@ -148,6 +151,7 @@ public sealed class CameraService
             _deviceId = deviceId;
             var (cap, src, applied, notice) = await OpenAsync(deviceId, format, token).ConfigureAwait(false);
             _cap = cap;
+            cap.Failed += OnFailed;
             token.ThrowIfCancellationRequested();
             Formats = List(src);
             _reader = await cap.CreateFrameReaderAsync(src, MediaEncodingSubtypes.Bgra8).AsTask(token).ConfigureAwait(false);
@@ -396,6 +400,19 @@ public sealed class CameraService
         finally { Interlocked.Exchange(ref _pending, 0); }
     }
 
+    void OnFailed(MediaCapture sender, MediaCaptureFailedEventArgs e)
+    {
+        if (ReferenceEquals(sender, _cap)) _ = LoseAsync(e.Code);
+    }
+
+    /// <summary>A câmera saiu do cabo, ou outro programa a tomou. Sem isto a última imagem ficava parada na tela, com a câmera dada como ligada.</summary>
+    internal async Task LoseAsync(uint code)
+    {
+        if (!Requested) return;        // já estava sendo desligada
+        Log.Write($"câmera: parou sozinha (0x{code:X8})");
+        Problem = code == 0xC00D3EA3 ? "Outro programa passou a usar a câmera." : "A câmera parou ou foi desconectada. Confira o cabo e ligue de novo.";
+        await StopAsync().ConfigureAwait(false);
+    }
     public Task StopAsync() => StopRequestedAsync(false);
     public Task ShutdownAsync() => StopRequestedAsync(true);
 
@@ -426,6 +443,6 @@ public sealed class CameraService
                 finally { try { reader.Dispose(); } catch (Exception e) { Log.Write(e); } }
             }
         }
-        finally { try { cap?.Dispose(); } catch (Exception e) { Log.Write(e); } }
+        finally { try { if (cap != null) cap.Failed -= OnFailed; cap?.Dispose(); } catch (Exception e) { Log.Write(e); } }
     }
 }

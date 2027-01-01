@@ -37,10 +37,10 @@ sem abrir janelas nem tirar o foco do que você está fazendo.
 | 🖥️ | **Sistema** | Wi‑Fi, Bluetooth, brilho, microfone e a **bateria dos seus fones, mouse e teclado** |
 | 📁 | **Arquivos** | Arquivos recentes e downloads à mão |
 | 🤖 | **Agentes de IA** | Acompanha o que seus assistentes de IA estão fazendo |
-| 🎙️ | **E aí, Orb** | Peça por voz ou escrevendo na ilha: brilho dos monitores, volume, música, timer, programas, atalhos e mensagens de WhatsApp ("manda um oi pra Maria"). Reconhecido no próprio PC. Se quiser, ligue uma IA grátis com a sua chave para pedir do seu jeito, perguntar e pesquisar |
+| 🎙️ | **Orb** | Diga "Orb" e peça por voz ou escrevendo na ilha: brilho dos monitores, volume, música, timer, programas, atalhos e mensagens de WhatsApp ("manda um oi pra Maria"). Os comandos prontos são reconhecidos no próprio PC; para falar do seu jeito, ligue a fala livre (a Microsoft transcreve). Se quiser, ligue uma IA grátis com a sua chave para pedir do seu jeito, perguntar e pesquisar |
 | 📷 | **Espelho** | Veja sua câmera rapidinho |
 
-Cada módulo pode ser ligado, desligado e reordenado em **Configurações → Módulos**.
+Cada seção pode ser ligada, desligada e reordenada em **Configurações → Seções**.
 Desligar Mídia oculta a página e o ícone da barra. A pílula recolhida e o cartão do Início continuam mostrando o que está tocando.
 
 ## 💫 Detalhes que fazem diferença
@@ -56,6 +56,9 @@ Desligar Mídia oculta a página e o ícone da barra. A pílula recolhida e o ca
 1. Baixe o **`TzOrbity-win-Setup.exe`** na [página de versões](https://github.com/th-alves/TzOrbity/releases/latest).
 2. Abra o arquivo. Ele instala e já inicia a ilha no topo da tela.
 3. Clique com o botão direito no ícone perto do relógio para abrir as **Configurações**.
+
+> **Já tem uma versão da 4.13.0 à 4.16.0?** Ela não chega sozinha à 4.17.0. Baixe o instalador e abra por cima, uma vez só.
+> Suas notas e seus ajustes continuam lá, e as próximas versões voltam a chegar sozinhas.
 
 > Prefere não instalar? Baixe o **`TzOrbity-win-Portable.zip`**, extraia e rode o `TzOrbity.exe`.
 >

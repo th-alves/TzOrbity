@@ -10,8 +10,13 @@ public sealed class FocusLog
     public const int KeepDays = 400;
 
     public Dictionary<string, int> Days { get; set; } = new();
+    /// <summary>Sessões concluídas por dia. Dias de antes desta conta não têm registro.</summary>
+    public Dictionary<string, int> Sessions { get; set; } = new();
 
     public static string Key(DateOnly day) => day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    /// <summary>Sessões do dia; sem registro, a conta de antes: os minutos divididos pela duração de agora.</summary>
+    public int SessionsOn(DateOnly day, int length) => Sessions.TryGetValue(Key(day), out int n) ? n : MinutesOn(day) / Math.Max(1, length);
 
     public int MinutesOn(DateOnly day) => Days.TryGetValue(Key(day), out int m) ? m : 0;
 
@@ -19,8 +24,24 @@ public sealed class FocusLog
     public void Add(DateOnly day, int minutes)
     {
         if (minutes <= 0) return;
+        Sessions[Key(day)] = SessionsOn(day, minutes) + 1;       // antes de somar os minutos desta
         Days[Key(day)] = Math.Min(MinutesOn(day) + minutes, 24 * 60);
         Prune(day);
+    }
+
+    /// <summary>
+    /// Uma sessão que acabou em <paramref name="end"/>. Se atravessou a meia-noite, cada dia fica com os seus minutos, e a sessão conta uma vez só,
+    /// no dia em que durou mais.
+    /// </summary>
+    public void Finish(DateTime end, int minutes)
+    {
+        var today = DateOnly.FromDateTime(end);
+        int here = Math.Min(minutes, (int)Math.Round(end.TimeOfDay.TotalMinutes)), before = minutes - here;
+        var (most, rest, more, less) = here >= before ? (today, today.AddDays(-1), here, before) : (today.AddDays(-1), today, before, here);
+        Add(most, more);
+        if (less <= 0) return;
+        Sessions[Key(rest)] = SessionsOn(rest, minutes);        // sem este registro, os minutos a mais virariam uma sessão
+        Days[Key(rest)] = Math.Min(MinutesOn(rest) + less, 24 * 60);
     }
 
     /// <summary>
@@ -58,6 +79,6 @@ public sealed class FocusLog
     {
         if (Days.Count <= KeepDays + KeepDays / 2) return;
         string limit = Key(today.AddDays(-KeepDays));
-        foreach (var k in Days.Keys.Where(k => string.CompareOrdinal(k, limit) < 0).ToList()) Days.Remove(k);
+        foreach (var k in Days.Keys.Where(k => string.CompareOrdinal(k, limit) < 0).ToList()) { Days.Remove(k); Sessions.Remove(k); }
     }
 }

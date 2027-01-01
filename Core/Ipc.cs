@@ -30,7 +30,6 @@ public class IpcMessage
 ///   TzOrbity.exe --volume 40|+5|-5   ·   --mute on|off|toggle
 ///   TzOrbity.exe --page media|focus|system|...
 ///   TzOrbity.exe --media play|pause|next|prev|toggle
-///   TzOrbity.exe --routine "dnd on; timer 25m start; page focus"   (ou o nome de uma rotina salva)
 /// </summary>
 public static class Cli
 {
@@ -45,7 +44,7 @@ public static class Cli
         return a.Where((_, i) => !IsText(a, i)).ToArray();
     }
 
-    static bool IsText(string[] a, int i) => i > 0 && a[i - 1] is ("--message" or "--routine") && !IsText(a, i - 1);
+    static bool IsText(string[] a, int i) => i > 0 && a[i - 1] == "--message" && !IsText(a, i - 1);
 
     static int At(string[] a, string key)
     {
@@ -67,8 +66,6 @@ public static class Cli
                 Title = n + 1 < a.Length ? a[n + 1] : "",
                 Text = n + 2 < a.Length && !a[n + 2].StartsWith("--", StringComparison.Ordinal) ? a[n + 2] : ""
             };
-        if (Val("--routine") is { } routine)
-            return new IpcMessage { Type = "routine", Mode = routine };
         if (Has("--agent"))
             return new IpcMessage
             {
@@ -131,7 +128,7 @@ public static class Cli
 public static class Ipc
 {
     // Parte do id da instalação, que não muda: hooks e atalhos já instalados falam com este pipe.
-    const string PipeName = Rebrand.InstallId + ".ipc.v2";
+    internal static string PipeName = Rebrand.InstallId + ".ipc.v2";      // os testes trocam
     /// <summary>Aceitadores em paralelo. Com um só (max 1 instância, recriada a cada leitura), quem
     /// conectava na janela entre a leitura e a recriação do pipe ficava sem atendimento.</summary>
     const int Workers = 4;
@@ -311,6 +308,17 @@ public static class Autostart
             }
         }
         catch (Exception e) { Log.Write(e); }
+    }
+
+    /// <summary>Na desinstalação: o início com o Windows sai, se for desta instalação.</summary>
+    internal static void Forget() => Forget(RunKey, ApprovedKey, Environment.ProcessPath);
+
+    internal static void Forget(string runKey, string approvedKey, string? exe)
+    {
+        using var run = Registry.CurrentUser.OpenSubKey(runKey, true);
+        if (run == null) return;
+        foreach (string name in Rebrand.OldNames.Prepend(ValueName))
+            if (run.GetValue(name) is { } value && IsThisInstall(value, exe)) DeleteOld(run, approvedKey, name);
     }
 
     static void DeleteOld(RegistryKey run, string approvedKey, string name)

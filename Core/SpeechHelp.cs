@@ -11,7 +11,7 @@ public enum SpeechFix { None, InstallLanguage, SpeechPrivacy, Microphone }
 /// </summary>
 public static class SpeechHelp
 {
-    const uint LanguageNotSupported = 0x800455BC, PrivacyNotAccepted = 0x80045509, AccessDenied = 0x80070005;
+    const uint LanguageNotSupported = 0x800455BC, PrivacyNotAccepted = 0x80045509, AccessDenied = 0x80070005, InternalError = 0x800455A0;
 
     /// <summary>As frases do Orb são em português: não há idioma a escolher.</summary>
     public const string Language = "pt-BR";
@@ -34,8 +34,12 @@ public static class SpeechHelp
     public static readonly (string Message, SpeechFix Fix) MissingLanguage =
         ("O Windows ainda não tem o pacote de fala em português.", SpeechFix.InstallLanguage);
 
-    public static (string Message, SpeechFix Fix) Explain(Exception e) => (uint)e.HResult switch
+    public static (string Message, SpeechFix Fix) Explain(Exception e) => Explain(e, Environment.IsPrivilegedProcess);
+
+    internal static (string Message, SpeechFix Fix) Explain(Exception e, bool admin) => (uint)e.HResult switch
     {
+        // Medido em 29/12/2026: o mesmo programa cria o reconhecedor sem ser administrador e falha sempre quando é.
+        InternalError when admin => ("O Windows não ouve programas abertos como administrador. Feche a ilha e abra pelo atalho dela.", SpeechFix.None),
         LanguageNotSupported => MissingLanguage,
         PrivacyNotAccepted => ("O reconhecimento de fala está desligado no Windows.", SpeechFix.SpeechPrivacy),
         AccessDenied => ("O Windows está bloqueando o microfone para os aplicativos.", SpeechFix.Microphone),

@@ -78,9 +78,9 @@ internal static class UpdateSeal
     /// Antes de o Velopack aplicar sozinho o que achar na pasta: um pacote que o app baixou e não chegou a conferir (fechado no
     /// meio, arquivo preso) sai de lá. false = sobrou um que não deu para tirar, e nada deve ser aplicado.
     /// </summary>
-    internal static bool Clean(string folder, string current, IReadOnlyList<string> keys, string lastWithout)
+    internal static bool Clean(string folder, string current, Func<string, string[]> keysFor, string lastWithout)
     {
-        if (keys.Count == 0 || !Directory.Exists(folder)) return true;
+        if (!Directory.Exists(folder)) return true;
         try
         {
             string saved = Path.Combine(folder, FileName);
@@ -91,7 +91,7 @@ internal static class UpdateSeal
                 string[] parts = Path.GetFileNameWithoutExtension(file).Split('-');
                 string id = parts[0], version = parts.Length > 1 ? parts[1] : "";
                 if (version == current || !Needed(version, lastWithout)) continue;
-                if (Open(json, keys, id, version) is { } seal && seal.Content == TryContent(file)) continue;
+                if (Open(json, keysFor(version), id, version) is { } seal && seal.Content == TryContent(file)) continue;
                 File.Delete(file);
             }
             return true;

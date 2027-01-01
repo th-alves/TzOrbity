@@ -33,11 +33,14 @@ internal static class BackupReview
         var lines = new List<string>();
         var factory = new AppSettings();
 
-        if (b.OrbAlways && !now.OrbAlways) lines.Add("Escutar sempre: ligado");
+        if (LightMode.Listens(b) && !LightMode.Listens(now)) lines.Add("Escutar sempre: ligado");
+        if (b.OrbOnline && !now.OrbOnline) lines.Add("Fala livre: ligada, com o áudio dos pedidos enviado à Microsoft");
+        if (b.OrbAiListens && !now.OrbAiListens) lines.Add("IA do Orb: ouve o áudio dos pedidos que o PC não entender");
         var online = new List<string>();
         if (b.WeatherOn && !now.WeatherOn) online.Add("clima");
         if (b.VideoCoversOn && !now.VideoCoversOn) online.Add("capas");
         if (b.LyricsOn && !now.LyricsOn) online.Add("letras");
+        else if (b.LyricsMoreOn && !now.LyricsMoreOn) online.Add("letras também no LRCMux");
         if (online.Count > 0) lines.Add("Buscar na internet: " + string.Join(", ", online));
 
         if (!b.HideFromCapture && now.HideFromCapture) lines.Add("Aparecer em gravações: ligado");
@@ -64,10 +67,6 @@ internal static class BackupReview
         var agents = (now.Endpoints ?? new()).Where(e => e != null).Select(e => e.Url).ToHashSet(StringComparer.Ordinal);
         foreach (var e in b.Endpoints ?? new())
             if (e != null && !string.IsNullOrWhiteSpace(e.Url) && !agents.Contains(e.Url)) lines.Add("Agente: " + Clean(Host(e.Url), MaxValue));
-
-        var routines = Routine.Saved(now.Routines).Concat(Routine.Saved(factory.Routines)).ToHashSet();
-        foreach (var r in Routine.Saved(b.Routines))
-            if (!routines.Contains(r)) lines.Add($"Rotina {Clean(r.Name, MaxName)}: {Clean(r.Steps, MaxValue)}");
         return lines.Distinct().ToList();
     }
 
@@ -97,12 +96,15 @@ internal static class BackupReview
         b.OrbAiVoice = now.OrbAiVoice;
         b.UpdateCheckEnabled = now.UpdateCheckEnabled;
         b.UpdateHoldVersion = now.UpdateHoldVersion;
-        b.OrbAlways = now.OrbAlways;
+        LightMode.SetListens(b, LightMode.Listens(now));
+        b.OrbOnline = now.OrbOnline;
+        b.OrbAiListens = now.OrbAiListens;
         b.HideFromCapture = now.HideFromCapture;
         b.OnlineAsked = now.OnlineAsked;
         b.WeatherEnabled = now.WeatherEnabled;
         b.VideoCoversEnabled = now.VideoCoversEnabled;
         b.LyricsEnabled = now.LyricsEnabled;
+        b.LyricsMoreEnabled = now.LyricsMoreEnabled;
         if (ForeignPath(b.DownloadsPath, now.DownloadsPath)) b.DownloadsPath = now.DownloadsPath;
         if (ForeignPath(b.ScreenshotsPath, now.ScreenshotsPath)) b.ScreenshotsPath = now.ScreenshotsPath;
     }

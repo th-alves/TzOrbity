@@ -1,88 +1,114 @@
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
-using System.Windows.Shapes;
+using System.Windows.Media.Animation;
 
 namespace TzOrbity;
 
-/// <summary>Agentes de IA: um cartão por agente, com o estado num anel em volta da marca e o uso real quando informado.</summary>
-public sealed class AiPage : PollingPage, IFrameSink
+/// <summary>
+/// Agentes de IA: cada agente com o seu ícone grande, a luz dele e a órbita enquanto trabalha (<see cref="AgentOrb"/>). Embaixo, uma
+/// barra com o projeto, a tarefa e o tempo do agente escolhido; ela cresce para mostrar os detalhes, ou para autorizar um pedido.
+/// </summary>
+public sealed class AiPage : PollingPage
 {
-    static readonly Brush WaitingStroke = AyaKit.Soft(K.Orange, 0x59);
+    /// <summary>Têm lugar fixo, mesmo fechados. Os outros só aparecem enquanto estão abertos.</summary>
+    static readonly string[] Main = { "claude", "codex", "opencode" };
+    const double BarRest = 30, Narrow = 92, Above = 26;
 
     readonly AyaHeader _header;
-    readonly StackPanel _list = new() { VerticalAlignment = VerticalAlignment.Top };
     readonly StackPanel _empty, _off;
-    readonly TextBlock _foot = K.T("As métricas mostram apenas os dados de uso disponíveis.", 11, K.Faint);
-    /// <summary>Altura da página a partir da qual a nota do pé não disputa espaço com os cartões.</summary>
-    const double FootRoom = 250;
-    bool _roomy, _any;
-    readonly Dictionary<string, AgentCard> _cards = new();
-    readonly List<StateRing> _spinning = new();
-    double _angle;
+    readonly Grid _body = new();
+    readonly Grid _stage = new();
+    readonly ScrollViewer _wide;
+    readonly ActivityBar _bar;
+    readonly Dictionary<string, AgentCell> _cells = new();
+    readonly DispatcherTimer _t = new() { Interval = TimeSpan.FromMilliseconds(500) };   // tempo decorrido e a troca suave de estado
+    string _pick = "", _laid = "";
+    /// <summary>O agente que deve aparecer escolhido na próxima vez (o toque na mini ilha).</summary>
+    internal static string Wanted = "";
 
     public AiPage()
     {
         Root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         Root.RowDefinitions.Add(new RowDefinition { Height = K.GL("*") });
-        Root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _header = new AyaHeader("", AyaKit.TitleLeft(Brand.Sparkle(14, K.Fg), "Agentes de IA"));
-        Root.Children.Add(_header.M(4, 0, 4, K.Gap / 2));
+        Root.Children.Add(_header.M(4, 0, 4, 0));
         _empty = AyaKit.EmptyState(Brand.Sparkle(28, K.Dim), "Nenhum agente detectado",
             "Abra o Claude, o Codex ou o Cursor para acompanhar o status aqui.");
         _off = AyaKit.EmptyState(Brand.Sparkle(28, K.Faint), "Agentes desativados",
-            "Módulo de Agentes de IA desativado nas Configurações.");
+            "A seção Agentes de IA está desligada nas Configurações.");
+        // Rola de lado só quando há mais agentes abertos do que cabem.
+        _wide = new ScrollViewer
+        {
+            Content = _stage, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Focusable = false, Margin = new Thickness(0, -Above, 0, BarRest + 6)
+        };
+        // A luz dos agentes sobe um pouco por trás do cabeçalho, em vez de ser cortada numa linha reta.
+        _stage.Margin = new Thickness(0, Above, 0, 0);
+        Panel.SetZIndex(_header, 1);
+        _wide.PreviewMouseWheel += (_, e) =>
+        {
+            if (_wide.ScrollableWidth <= 0) return;
+            e.Handled = true;
+            _wide.ScrollToHorizontalOffset(_wide.HorizontalOffset - e.Delta * .6);
+        };
+        _bar = new ActivityBar(BarRest, _wide);
+        _body.Children.Add(_wide);
+        _body.Children.Add(_bar);
         var host = new Grid();
-        host.Children.Add(K.Scroll(_list));
+        host.Children.Add(_body);
         host.Children.Add(_empty);
         host.Children.Add(_off);
         Root.Children.Add(host.At(row: 1));
-        _foot.Margin = new Thickness(4, 4, 4, 0);
-        _foot.ToolTip = _foot.Text;
-        Root.Children.Add(_foot.At(row: 2));
-        Root.SizeChanged += (_, e) =>
-        {
-            _header.ShowDate(e.NewSize.Width >= 440);
-            _roomy = e.NewSize.Height >= FootRoom;
-            SyncFoot();
-        };
+        Root.SizeChanged += (_, e) => { _header.ShowDate(e.NewSize.Width >= 440); Fit(); };
+        _t.Tick += (_, _) => { foreach (var cell in _cells.Values) cell.Tick(); _bar.Tick(); };
     }
 
-    void SyncFoot() => _foot.Visibility = _any && _roomy ? Visibility.Visible : Visibility.Collapsed;
-
-    public override IEnumerable<FrameworkElement> RevealTargets =>
-        new FrameworkElement[] { _header }.Concat(_list.Children.Count == 0
-            ? new FrameworkElement[] { _empty.Visibility == Visibility.Visible ? _empty : _off }
-            : _list.Children.OfType<FrameworkElement>().Take(4));
+    public override IEnumerable<FrameworkElement> RevealTargets => _body.Visibility == Visibility.Visible
+        ? new FrameworkElement[] { _header }.Concat(_stage.Children.OfType<AgentCell>().Take(4)).Append(_bar)
+        : new FrameworkElement[] { _header, _empty.Visibility == Visibility.Visible ? _empty : _off };
 
     protected override void StartPolling()
     {
         _header.Start();
         Svc.Agents.Changed += Rebuild;
-        Settings.ChangedKind += OnSettings;      // religar as animações volta a girar o anel
+        Settings.ChangedKind += OnSettings;
+        if (Wanted.Length > 0) { _pick = Wanted; Wanted = ""; }
         Rebuild();
+        _t.Start();
+        Approvals.Dock(OnApproval);
     }
 
     protected override void StopPolling()
     {
+        Approvals.Undock(OnApproval);
         _header.Stop();
+        _t.Stop();
         Svc.Agents.Changed -= Rebuild;
         Settings.ChangedKind -= OnSettings;
-        MotionHost.Detach(this);
+        foreach (var cell in _cells.Values) cell.Rest();
+        _bar.Close();
+        _pick = "";
     }
 
     void OnSettings(SettingsChange kind) => Rebuild();
 
-    double IFrameSink.MinInterval => 1.0 / 30;
+    static bool Lively => MotionOn && !Eco.Active && !Game.QuietAnimations;
 
-    bool IFrameSink.Step(double dt)
+    void OnApproval(ApprovalPanel? panel)
     {
-        if (!Polling || !MotionOn || _spinning.Count == 0) return false;
-        _angle = (_angle + dt * 110) % 360;
-        for (int i = 0; i < _spinning.Count; i++) _spinning[i].Angle = _angle;
-        return true;
+        _bar.Authorize(panel, Lively);
+        if (panel != null && Polling) Rebuild();
     }
 
-    static int Rank(AgentStatus a) => a.State switch { AgentState.NeedsInput => 0, AgentState.Offline => 2, _ => 1 };
+    /// <summary>Folha de conferência: o pedido na barra, sem a fila de verdade.</summary>
+    internal void ShotApproval(ApprovalRequest request) => _bar.Authorize(new ApprovalPanel(request, DateTime.UtcNow, 0, (_, _) => { }, fill: true), false);
+    internal void ShotNoApproval() => _bar.Authorize(null, false);
+    internal void ShotDetails() { _bar.Toggle(false); }
+    internal void ShotPick(string id) { _pick = id; Rebuild(); }
+    internal AgentOrb? OrbOf(string id) => _cells.GetValueOrDefault(id)?.Orb;
+    internal IEnumerable<string> Order => _stage.Children.OfType<AgentCell>().Select(c => c.Id);
+    internal string BarText => _bar.Says;
+    internal ApprovalPanel? Asking => _bar.Panel;
 
     internal static (string Text, Brush Ink) Label(AgentState s) => s switch
     {
@@ -94,196 +120,439 @@ public sealed class AiPage : PollingPage, IFrameSink
         _ => ("Offline", K.Faint)
     };
 
+    internal static string Label(AgentPhase p) => p switch
+    {
+        AgentPhase.Running => "Em execução",
+        AgentPhase.Waiting => "Revisar",
+        AgentPhase.Analyzing => "Analisando",
+        AgentPhase.Finishing => "Finalizando",
+        AgentPhase.Done => "Concluído",
+        AgentPhase.Available => "Disponível",
+        AgentPhase.Error => "Erro",
+        _ => "Offline"
+    };
+
+    /// <summary>Quem aparece, e em que ordem: os três fixos e depois quem mais estiver aberto. Não muda com o estado, para ninguém pular de lugar.</summary>
+    internal static List<AgentStatus> Cast(IReadOnlyList<AgentStatus> all) =>
+        Main.Select(id => all.FirstOrDefault(a => a.Id == id)).OfType<AgentStatus>()
+            .Concat(all.Where(a => !Main.Contains(a.Id) && a.State != AgentState.Offline)).ToList();
+
+    /// <summary>De quem a barra fala: quem a pessoa escolheu; sem escolha, quem pede, quem trabalha, quem acabou e quem está aberto.</summary>
+    internal static AgentStatus? Speaker(IReadOnlyList<AgentStatus> cast, string pick) => cast.FirstOrDefault(a => a.Id == pick)
+        ?? cast.FirstOrDefault(a => a.State == AgentState.NeedsInput) ?? cast.FirstOrDefault(a => a.State == AgentState.Working)
+        ?? cast.FirstOrDefault(a => a.State == AgentState.Done) ?? cast.FirstOrDefault(a => a.State != AgentState.Offline) ?? cast.FirstOrDefault();
+
+    /// <summary>A mensagem sem o projeto no fim, que a barra já mostra ao lado.</summary>
+    internal static string Task(AgentStatus a)
+    {
+        string text = a.State == AgentState.Idle && a.Message is "Aberto" or "" ? "Pronto para receber tarefas" : a.Message;
+        if (a.State == AgentState.Offline && a.Message.Length == 0) text = "Não está em execução";
+        if (a.Detail is { Project.Length: > 0 } d && text.EndsWith(" · " + d.Project, StringComparison.Ordinal)) text = text[..^(d.Project.Length + 3)];
+        return text;
+    }
+
+    /// <summary>02:14, ou 1:02:14 depois de uma hora.</summary>
+    internal static string Clock(TimeSpan t) => t < TimeSpan.Zero ? "00:00" : t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}" : $"{t.Minutes:00}:{t.Seconds:00}";
+
     void Rebuild()
     {
         bool on = Settings.Current.IsOn("ai");
-        IReadOnlyList<AgentStatus> statuses = on ? Svc.Agents.Statuses : Array.Empty<AgentStatus>();
+        var cast = on ? Cast(Svc.Agents.Statuses) : new List<AgentStatus>();
         _off.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
-        _empty.Visibility = on && statuses.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        _any = statuses.Count > 0;
-        SyncFoot();
+        _empty.Visibility = on && cast.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        _body.Visibility = cast.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        // Um agente só: cartão maior e no meio, para a página não parecer vazia.
-        bool hero = statuses.Count == 1;
-        _list.VerticalAlignment = hero ? VerticalAlignment.Center : VerticalAlignment.Top;
-
-        var cards = new List<AgentCard>(statuses.Count);
-        foreach (var a in statuses.OrderBy(Rank))
+        string laid = string.Join('|', cast.Select(a => a.Id));
+        if (laid != _laid)
         {
-            if (!_cards.TryGetValue(a.Id, out var card) || card.Hero != hero) card = new AgentCard(a, hero);
-            _cards[a.Id] = card;
-            card.Update(a);
-            cards.Add(card);
+            _laid = laid;
+            foreach (var id in _cells.Keys.Where(k => cast.All(a => a.Id != k)).ToList()) { _cells[id].Rest(); _cells.Remove(id); }
+            _stage.Children.Clear(); _stage.ColumnDefinitions.Clear();
+            for (int i = 0; i < cast.Count; i++)
+            {
+                _stage.ColumnDefinitions.Add(new ColumnDefinition());
+                if (!_cells.TryGetValue(cast[i].Id, out var cell)) _cells[cast[i].Id] = cell = new AgentCell(cast[i], Pick);
+                _stage.Children.Add(cell.At(col: i));
+                if (i > 0) _stage.Children.Add(Divider().At(col: i));
+            }
+            Fit();
         }
-        foreach (var id in _cards.Keys.Where(k => statuses.All(a => a.Id != k)).ToList()) _cards.Remove(id);
-
-        if (!_list.Children.Cast<UIElement>().SequenceEqual(cards))
-        {
-            _list.Children.Clear();
-            foreach (var card in cards) _list.Children.Add(card);
-        }
-
-        _spinning.Clear();
-        foreach (var card in cards)
-            if (card.Working) _spinning.Add(card.Ring);
-        if (_spinning.Count > 0 && Polling && MotionOn) MotionHost.Attach(this);
+        if (cast.Count == 0) return;
+        var speaker = Speaker(cast, _bar.Panel?.Agent ?? _pick)!;
+        foreach (var a in cast) _cells[a.Id].Update(a, a == speaker, Polling && Lively);
+        _bar.Show(speaker, _cells[speaker.Id].Orb.Ink, Polling && Lively);
     }
 
-    /// <summary>Anel de estado em volta da marca. O arco é uma geometria fixa: por quadro só gira a transformação.</summary>
-    sealed class StateRing : Grid
+    void Fit()
     {
-        const double Thick = 2.5;
-        readonly Ellipse _circle = new() { StrokeThickness = Thick, Stroke = K.Track };
-        readonly System.Windows.Shapes.Path _arc;
-        readonly RotateTransform _spin;
+        double wide = Root.ActualWidth;
+        int n = _stage.ColumnDefinitions.Count;
+        bool rolls = n > 0 && wide > 0 && wide / n < Narrow;
+        _wide.HorizontalScrollBarVisibility = rolls ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Disabled;
+        _stage.Width = rolls ? n * Narrow : double.NaN;
+    }
 
-        public StateRing(double size, UIElement badge)
+    static Border Divider()
+    {
+        var fade = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+        foreach (var (at, a) in new[] { (0.0, (byte)0), (.22, (byte)0x26), (.78, (byte)0x26), (1.0, (byte)0) }) fade.GradientStops.Add(new GradientStop(Color.FromArgb(a, 255, 255, 255), at));
+        fade.Freeze();
+        return new Border { Width = 1, Background = fade, HorizontalAlignment = HorizontalAlignment.Left, IsHitTestVisible = false };
+    }
+
+    void Pick(string id)
+    {
+        _pick = id;
+        Rebuild();
+    }
+
+    /// <summary>Um agente: o ícone com a órbita, o nome e o estado.</summary>
+    sealed class AgentCell : Grid
+    {
+        readonly AgentSign _sign = new();
+        readonly TextBlock _name = K.T("", 15, K.Fg, true), _state = K.T("", 12.5, K.Dim);
+        AgentStatus _status;
+        AgentPhase _shown = AgentPhase.Offline;
+        DateTime _since;
+        bool _live, _picked, _first = true;
+        double _scale = 1;
+
+        public string Id { get; }
+        public AgentOrb Orb { get; }
+
+        public AgentCell(AgentStatus a, Action<string> pick)
         {
-            Width = Height = size;
-            double c = size / 2, r = (size - Thick) / 2, end = 100 * Math.PI / 180;
-            var geo = new StreamGeometry();
-            using (var ctx = geo.Open())
+            _status = a; Id = a.Id;
+            Orb = new AgentOrb(a.Name, a.Letter, a.ColorHex);
+            Background = Brushes.Transparent; Cursor = Cursors.Hand;
+            foreach (var h in new[] { "*", "auto", "auto" }) RowDefinitions.Add(new RowDefinition { Height = K.GL(h) });
+            Children.Add(Orb);
+            _name.HorizontalAlignment = HorizontalAlignment.Center;
+            _name.IsHitTestVisible = false;
+            Children.Add(_name.At(row: 1));
+            var line = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 2, 0, 3), IsHitTestVisible = false };
+            line.Children.Add(_sign);
+            line.Children.Add(_state.M(7, 0, 0, 0));
+            Children.Add(line.At(row: 2));
+            FK.Focusable(this, a.Name);
+            MouseEnter += (_, _) => { if (_live) Orb.Hover(true); };
+            MouseLeave += (_, _) => Orb.Hover(false);
+            MouseLeftButtonUp += (_, e) => { e.Handled = true; pick(Id); };
+            KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space) { e.Handled = true; pick(Id); } };
+            Orb.Landed += Advance;
+            SizeChanged += (_, e) =>
             {
-                ctx.BeginFigure(new Point(c, c - r), false, false);
-                ctx.ArcTo(new Point(c + r * Math.Sin(end), c - r * Math.Cos(end)), new Size(r, r), 0, false, SweepDirection.Clockwise, true, false);
-            }
-            geo.Freeze();
-            _spin = new RotateTransform(0, c, c);
-            _arc = new System.Windows.Shapes.Path
-            {
-                Data = geo, Width = size, Height = size, StrokeThickness = Thick, RenderTransform = _spin,
-                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
+                // A ilha tem tamanho livre: os textos acompanham o ícone, sem encolher a ponto de não se ler.
+                _scale = Math.Clamp(Math.Min(e.NewSize.Height / 142, e.NewSize.Width / 150), .8, 1.35);
+                _name.FontSize = 15 * _scale; _state.FontSize = 12.5 * _scale;
+                Paint();
             };
-            Children.Add(_circle);
-            Children.Add(_arc);
-            Children.Add(badge);
-            if (badge is FrameworkElement fe) { fe.HorizontalAlignment = HorizontalAlignment.Center; fe.VerticalAlignment = VerticalAlignment.Center; }
         }
 
-        public double Angle { set => _spin.Angle = value; }
-
-        public void Set(AgentState state, Brush ink)
+        public void Rest()
         {
-            bool working = state == AgentState.Working;
-            _arc.Visibility = working ? Visibility.Visible : Visibility.Collapsed;
-            _arc.Stroke = ink;
-            _circle.Stroke = state is AgentState.NeedsInput or AgentState.Done or AgentState.Unavailable ? ink : K.Track;
-        }
-    }
-
-    sealed class AgentCard : Border
-    {
-        public bool Hero { get; }
-        public bool Working { get; private set; }
-        public StateRing Ring { get; }
-
-        readonly TextBlock _name = K.T("", 13, K.Fg, true);
-        readonly TextBlock _message = K.T("", 12, K.Dim);
-        readonly TextBlock _note = K.T("", 11, K.Faint);
-        readonly Border _tag = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
-        readonly Grid _progress = K.Cols("*", "auto");
-        readonly ColumnDefinition _done = new(), _left = new();
-        readonly TextBlock _percent = K.Num("", 11, K.Dim);
-        readonly StackPanel _usage = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        readonly RingGauge _session, _week;
-        readonly StackPanel _sessionBox, _weekBox;
-        AgentState? _state;
-
-        public AgentCard(AgentStatus a, bool hero)
-        {
-            Hero = hero;
-            Background = K.Card;
-            BorderThickness = new Thickness(1);
-            CornerRadius = new CornerRadius(20);
-            Padding = hero ? new Thickness(18) : new Thickness(10, 6, 10, 6);
-            Margin = new Thickness(0, 0, 0, hero ? 0 : 6);
-
-            Ring = new StateRing(hero ? 60 : 42, Brand.BadgeFor(a.Name, a.Letter, a.ColorHex, hero ? 46 : 32));
-            var g = K.Cols("auto", "*", "auto");
-            g.Children.Add(Ring.Vc());
-
-            var text = new StackPanel { Margin = new Thickness(hero ? 14 : 10, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
-            var head = K.Cols("auto", "auto");
-            head.HorizontalAlignment = HorizontalAlignment.Left;
-            head.Children.Add(_name);
-            head.Children.Add(_tag.At(col: 1));
-            text.Children.Add(head);
-            text.Children.Add(_message);
-
-            var bar = new Grid { Height = 4, VerticalAlignment = VerticalAlignment.Center };
-            bar.ColumnDefinitions.Add(_done);
-            bar.ColumnDefinitions.Add(_left);
-            bar.Children.Add(new Border { Background = K.Track, CornerRadius = new CornerRadius(2) }.At(colSpan: 2));
-            bar.Children.Add(new Border { Background = K.AccentGradient, CornerRadius = new CornerRadius(2) });
-            _progress.Margin = new Thickness(0, 2, 0, 0);
-            _progress.Children.Add(bar);
-            _progress.Children.Add(_percent.At(col: 1).M(8, 0, 0, 0));
-            text.Children.Add(_progress);
-            text.Children.Add(_note);
-            g.Children.Add(text.At(col: 1));
-
-            (_sessionBox, _session) = Gauge("sessão", hero);
-            (_weekBox, _week) = Gauge("semana", hero);
-            _usage.Children.Add(_sessionBox);
-            _usage.Children.Add(_weekBox);
-            g.Children.Add(_usage.At(col: 2));
-            Child = g;
+            _live = false;
+            Orb.Hover(false);
+            Orb.Set(_shown, _picked, false);
+            _sign.Set(_shown, SignInk, false, _scale);
         }
 
-        static (StackPanel, RingGauge) Gauge(string caption, bool hero)
+        public void Update(AgentStatus a, bool picked, bool live)
         {
-            double size = hero ? 56 : 42;
-            var gauge = new RingGauge { Width = size, Height = size };
-            var s = new StackPanel { Margin = new Thickness(6, 0, 0, 0) };
-            s.Children.Add(gauge);
-            var c = K.T(caption, 9, K.Faint); c.HorizontalAlignment = HorizontalAlignment.Center;
-            s.Children.Add(c);
-            return (s, gauge);
-        }
-
-        public void Update(AgentStatus a)
-        {
-            var (label, ink) = Label(a.State);
-            if (_state != a.State)
-            {
-                _state = a.State;
-                _tag.Child = AyaKit.Tag(label, ink);
-                Ring.Set(a.State, ink);
-                BorderBrush = a.State == AgentState.NeedsInput ? WaitingStroke : K.CardStroke;
-            }
-            Working = a.State == AgentState.Working;
-
+            _status = a; _picked = picked; _live = live;
             _name.Text = a.Name;
-            _message.Text = a.Message;
-            _message.ToolTip = a.Message.Length > 0 ? a.Message : null;
-            _message.Visibility = a.Message.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-            _note.Text = a.Note;
-            _note.TextWrapping = TextWrapping.Wrap;
-            _note.Visibility = Hero && a.Note.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-            ToolTip = a.Note.Length > 0 ? a.Note : null;
+            Advance();
+        }
 
-            _progress.Visibility = a.Progress != null ? Visibility.Visible : Visibility.Collapsed;
-            if (a.Progress is { } p)
-            {
-                p = Math.Clamp(p, 0, 100);
-                _done.Width = new GridLength(p, GridUnitType.Star);
-                _left.Width = new GridLength(100 - p, GridUnitType.Star);
-                _percent.Text = $"{Math.Round(p):0}%";
-            }
+        // Entre "analisando" e "executando" a sessão alterna a cada ferramenta: o estado fica um mínimo antes de trocar.
+        // Ao terminar, espera o cometa completar a última volta.
+        void Advance()
+        {
+            var now = DateTime.UtcNow;
+            var next = _status.Phase;
+            bool busy = _shown is AgentPhase.Running or AgentPhase.Analyzing;
+            bool ends = !_first && _live && busy && (next == AgentPhase.Done || next == AgentPhase.Available && !_status.Message.StartsWith("Interrompido", StringComparison.Ordinal));
+            if (Orb.Closing && next is AgentPhase.Done or AgentPhase.Available) next = AgentPhase.Finishing;
+            else if (ends) next = AgentPhase.Finishing;
+            if (!_first && busy && next is AgentPhase.Running or AgentPhase.Analyzing && next != _shown && now - _since < TimeSpan.FromSeconds(1.5)) next = _shown;
+            if (_first || next != _shown) { _shown = next; _since = now; }
+            _first = false;
+            Paint(ends);
+        }
 
-            _sessionBox.Visibility = a.UsageSession != null ? Visibility.Visible : Visibility.Collapsed;
-            _weekBox.Visibility = a.UsageWeekly != null ? Visibility.Visible : Visibility.Collapsed;
-            _session.Value = a.UsageSession;
-            _week.Value = a.UsageWeekly;
+        public void Tick()
+        {
+            if (_shown != _status.Phase) Advance();
+        }
 
-            var summary = $"{a.Name}: {label}";
-            if (a.Message.Length > 0) summary += ". " + a.Message;
-            if (a.Progress != null) summary += $". Progresso {a.Progress.Value:0}%";
-            if (a.UsageSession != null) summary += $". Uso da sessão {a.UsageSession.Value:0}%";
-            if (a.UsageWeekly != null) summary += $". Uso da semana {a.UsageWeekly.Value:0}%";
-            AutomationProperties.SetName(this, summary);
+        Color SignInk => _shown switch
+        {
+            AgentPhase.Running or AgentPhase.Analyzing or AgentPhase.Finishing => Orb.Ink,
+            AgentPhase.Available => Color.FromRgb(0x3D, 0xF0, 0x7F),
+            _ => AgentFx.Ink(_shown, Orb.Ink)
+        };
+
+        void Paint(bool ends = false)
+        {
+            // Já na última volta, redesenhar não a recomeça nem a interrompe.
+            if (!(Orb.Closing && _shown == AgentPhase.Finishing)) Orb.Set(_shown, _picked, _live, ends);
+            var ink = SignInk;
+            _sign.Set(_shown, ink, _live, _scale);
+            _state.Text = Label(_shown);
+            _state.Foreground = _shown is AgentPhase.Available or AgentPhase.Offline ? K.Dim : new SolidColorBrush(ink);
+            _name.Opacity = _state.Opacity = _shown == AgentPhase.Offline ? .6 : 1;
+            AutomationProperties.SetName(this, $"{_status.Name}: {Label(_shown)}. {_status.Message}");
         }
 
         protected override AutomationPeer OnCreateAutomationPeer() => new FrameworkElementAutomationPeer(this);
+    }
+
+    /// <summary>
+    /// A barra de baixo. Em repouso é uma linha: projeto, tarefa e tempo. Tocada, cresce por cima dos ícones com os detalhes do pedido;
+    /// quando um agente pede permissão, cresce sozinha e vira a central de autorização.
+    /// </summary>
+    sealed class ActivityBar : Border
+    {
+        static readonly Brush Back = new SolidColorBrush(Color.FromRgb(0x10, 0x10, 0x12)), Rim = new SolidColorBrush(Color.FromArgb(0x24, 255, 255, 255));
+        static readonly Color Amber = Color.FromRgb(0xFF, 0xC8, 0x6B);
+
+        readonly double _rest;
+        readonly FrameworkElement _behind;
+        readonly Grid _all = K.Rows("auto", "*"), _line = K.Cols("auto", "auto", "auto", "*", "auto", "auto", "auto", "auto");
+        readonly System.Windows.Shapes.Path _prompt = new()
+        {
+            Data = Geometry.Parse("M 0,0 L 5.2,4.6 L 0,9.2 M 7.4,9.6 L 14,9.6"), StrokeThickness = 2, StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round, VerticalAlignment = VerticalAlignment.Center
+        };
+        readonly TextBlock _project = K.T("", 13, K.Fg, true), _task = K.T("", 12.5, new SolidColorBrush(Color.FromRgb(0xD6, 0xD6, 0xDC))), _time = K.Num("", 12.5, K.Dim);
+        readonly FrameworkElement _watch = Ico.Make("timer", 15, K.Dim, 1.8);
+        readonly Border _review;
+        readonly TextBlock _reviewText = K.T("Revisar no agente", 11.5, Brushes.Black, true);
+        readonly FrameworkElement _chevron = Ico.Make("chevron-right", 14, K.Dim, 2);
+        readonly StackPanel _detail = new() { Margin = new Thickness(2, 4, 6, 8) };
+        readonly ScrollViewer _sheet;
+        AgentStatus? _status;
+        TextBlock? _elapsed;
+        bool _open;
+        string _built = "";
+        int _move;
+
+        public ApprovalPanel? Panel { get; private set; }
+        internal string Says => $"{_project.Text} | {_task.Text} | {(_time.Visibility == Visibility.Visible ? _time.Text : "")}";
+
+        public ActivityBar(double rest, FrameworkElement behind)
+        {
+            _rest = rest; _behind = behind;
+            Height = rest; VerticalAlignment = VerticalAlignment.Bottom; Margin = new Thickness(2, 0, 2, 0);
+            CornerRadius = new CornerRadius(12); Background = Back; BorderBrush = Rim; BorderThickness = new Thickness(1); Padding = new Thickness(13, 0, 10, 0);
+            ClipToBounds = true;
+            _line.Height = rest - 2; _line.Background = Brushes.Transparent; _line.Cursor = Cursors.Hand;
+            _project.MaxWidth = 190;
+            _line.Children.Add(_prompt);
+            _line.Children.Add(_project.M(11, 0, 0, 0).At(col: 1));
+            _line.Children.Add(new Border { Width = 1, Height = 13, Background = new SolidColorBrush(Color.FromArgb(0x38, 255, 255, 255)), Margin = new Thickness(12, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center }.At(col: 2));
+            _line.Children.Add(_task.At(col: 3));
+            _review = new Border
+            {
+                Background = new SolidColorBrush(Amber), CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 2, 10, 3), Margin = new Thickness(8, 0, 4, 0),
+                VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand, Child = _reviewText, Visibility = Visibility.Collapsed
+            };
+            FK.Focusable(_review, "Revisar no agente");
+            async void Review()
+            {
+                if (_status is { } a && !await AppJump.OpenAgentAsync(a.Id)) _reviewText.Text = "Janela não encontrada";
+            }
+            _review.MouseLeftButtonUp += (_, e) => { e.Handled = true; Review(); };
+            _review.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space) { e.Handled = true; Review(); } };
+            _line.Children.Add(_review.At(col: 4));
+            _watch.VerticalAlignment = VerticalAlignment.Center;
+            _line.Children.Add(_watch.M(10, 0, 0, 0).At(col: 5));
+            _line.Children.Add(_time.M(7, 0, 0, 0).At(col: 6));
+            _chevron.RenderTransformOrigin = new Point(.5, .5);
+            _chevron.VerticalAlignment = VerticalAlignment.Center;
+            _line.Children.Add(_chevron.M(12, 0, 2, 0).At(col: 7));
+            FK.Focusable(_line, "Detalhes do agente");
+            _line.MouseLeftButtonUp += (_, e) => { e.Handled = true; Toggle(MotionOn); };
+            _line.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space && e.OriginalSource == _line) { e.Handled = true; if (!e.IsRepeat) Toggle(MotionOn); } };
+            _sheet = (ScrollViewer)K.Scroll(_detail);
+            _sheet.Visibility = Visibility.Collapsed;
+            _all.Children.Add(_line);
+            _all.Children.Add(_sheet.At(row: 1));
+            Child = _all;
+        }
+
+        double Full => Math.Max(_rest, (Parent as FrameworkElement)?.ActualHeight ?? _rest);
+
+        protected override void OnVisualParentChanged(DependencyObject oldParent)
+        {
+            base.OnVisualParentChanged(oldParent);
+            if (oldParent is FrameworkElement before) before.SizeChanged -= OnRoom;
+            if (Parent is FrameworkElement now) now.SizeChanged += OnRoom;
+        }
+        void OnRoom(object sender, SizeChangedEventArgs e) { if (_open || Panel != null) { BeginAnimation(HeightProperty, null); Height = Full; } }
+
+        public void Show(AgentStatus a, Color ink, bool live)
+        {
+            if (_status?.Id != a.Id) { _built = ""; _reviewText.Text = "Revisar no agente"; }
+            _status = a;
+            var brush = new SolidColorBrush(a.State == AgentState.Offline ? Colors.Gray : ink);
+            _prompt.Stroke = brush;
+            _project.Text = a.Detail is { Project.Length: > 0 } d ? d.Project : a.Name;
+            _task.Text = AiPage.Task(a);
+            _task.ToolTip = _task.Text.Length > 0 ? _task.Text : null;
+            bool asks = a.State == AgentState.NeedsInput;
+            _review.Visibility = asks ? Visibility.Visible : Visibility.Collapsed;
+            if (!asks) _reviewText.Text = "Revisar no agente";
+            BorderBrush = asks || Panel != null ? new SolidColorBrush(Amber with { A = 0xA0 }) : Rim;
+            AutomationProperties.SetName(_line, $"{a.Name}: {_project.Text}. {_task.Text}. Detalhes");
+            Tick();
+            if (_open) Detail();
+        }
+
+        /// <summary>O tempo do pedido: corre enquanto ele trabalha e para no último passo.</summary>
+        public void Tick()
+        {
+            bool runs = _status?.State is AgentState.Working or AgentState.NeedsInput;
+            string text = _status?.Detail is { Started: { } from } d ? AiPage.Clock((runs ? DateTime.UtcNow : d.Last ?? from) - from) : "";
+            if (_time.Text != text) _time.Text = text;
+            // Na ilha estreita, com um pedido esperando, o que importa é a frase e o botão.
+            _time.Visibility = _watch.Visibility = text.Length > 0 && !(_review.Visibility == Visibility.Visible && ActualWidth < 500) ? Visibility.Visible : Visibility.Collapsed;
+            if (_elapsed != null && runs && text.Length > 0) _elapsed.Text = text;
+        }
+
+        public void Toggle(bool animate)
+        {
+            if (Panel != null) return;
+            _open = !_open;
+            if (_open) Detail();
+            Grow(animate);
+        }
+
+        public void Close()
+        {
+            if (!_open) return;
+            _open = false;
+            Grow(false);
+        }
+
+        /// <summary>Um pedido de permissão tomou a barra (null = foi respondido, venceu ou saiu daqui).</summary>
+        public void Authorize(ApprovalPanel? panel, bool animate)
+        {
+            if (Panel == panel) return;
+            if (Panel != null) _all.Children.Remove(Panel);
+            bool grown = Panel != null || _open;
+            Panel = panel;
+            if (panel != null)
+            {
+                panel.Margin = new Thickness(-1, 8, 1, 8);
+                _all.Children.Add(panel.At(row: 0, rowSpan: 2));
+            }
+            _line.Visibility = panel != null ? Visibility.Collapsed : Visibility.Visible;
+            BorderBrush = panel != null || _status?.State == AgentState.NeedsInput ? new SolidColorBrush(Amber with { A = 0xA0 }) : Rim;
+            Grow(animate && !(grown && panel != null));
+        }
+
+        void Grow(bool animate)
+        {
+            bool tall = _open || Panel != null;
+            _sheet.Visibility = _open && Panel == null ? Visibility.Visible : Visibility.Collapsed;
+            _chevron.RenderTransform = new RotateTransform(_open ? 90 : 0);
+            double from = ActualHeight, to = tall ? Full : _rest;
+            // Crescida, ela cobre os ícones: eles param de receber o mouse e de aparecer por trás.
+            _behind.IsHitTestVisible = !tall;
+            int move = ++_move;
+            BeginAnimation(HeightProperty, null); _behind.BeginAnimation(OpacityProperty, null);
+            double seen = _behind.Opacity;
+            Height = to; _behind.Opacity = tall ? 0 : 1;
+            _behind.Visibility = tall && !animate ? Visibility.Hidden : Visibility.Visible;
+            if (!animate || from <= 0 || Math.Abs(from - to) < 1) { Panel?.Rearm(); if (tall) _behind.Visibility = Visibility.Hidden; return; }
+            var time = TimeSpan.FromMilliseconds(280);
+            var grow = new DoubleAnimation(from, to, time) { EasingFunction = new CubicEase(), FillBehavior = FillBehavior.Stop };
+            // O botão só vale depois que tudo parou no lugar.
+            grow.Completed += (_, _) => { if (move != _move) return; Panel?.Rearm(); if (tall) _behind.Visibility = Visibility.Hidden; };
+            BeginAnimation(HeightProperty, grow);
+            _behind.BeginAnimation(OpacityProperty, new DoubleAnimation(seen, tall ? 0 : 1, time) { FillBehavior = FillBehavior.Stop });
+        }
+
+        static string Count(long n) => n >= 1_000_000 ? $"{n / 1e6:0.0} mi" : n >= 1000 ? $"{n / 1e3:0.0} mil" : n.ToString();
+
+        void Detail()
+        {
+            if (_status is not { } a) return;
+            var d = a.Detail;
+            string key = $"{a.Id}|{a.State}|{a.Note}|{a.Progress}|{a.UsageSession}|{a.UsageWeekly}|{d?.Key}";
+            if (key == _built) return;
+            _built = key; _elapsed = null;
+            _detail.Children.Clear();
+
+            var label = K.T(a.State == AgentState.NeedsInput ? "Revisar no agente" : "Abrir agente", 12, K.Fg, true);
+            var open = new Border
+            {
+                Background = K.CardStrong, CornerRadius = new CornerRadius(13), Padding = new Thickness(14, 5, 14, 6), Margin = new Thickness(0, 0, 0, 8),
+                HorizontalAlignment = HorizontalAlignment.Left, Cursor = Cursors.Hand, Focusable = true, Child = label
+            };
+            async void Open() { if (!await AppJump.OpenAgentAsync(a.Id)) label.Text = "Janela não encontrada"; }
+            open.MouseLeftButtonUp += (_, e) => { e.Handled = true; Open(); };
+            open.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space) { e.Handled = true; Open(); } };
+            AutomationProperties.SetName(open, "Abrir " + a.Name);
+            _detail.Children.Add(open);
+
+            var facts = new WrapPanel();
+            TextBlock Fact(string caption, string value)
+            {
+                var s = new StackPanel { Margin = new Thickness(0, 0, 18, 6) };
+                s.Children.Add(K.T(caption, 10, K.Faint));
+                var v = K.T(value, 12, K.Fg);
+                s.Children.Add(v);
+                facts.Children.Add(s);
+                return v;
+            }
+            if (d != null)
+            {
+                if (d.Project.Length > 0) Fact("Projeto", d.Project);
+                if (d.Branch.Length > 0) Fact("Branch", d.Branch);
+                if (d.Started is { } from)
+                {
+                    bool running = a.State is AgentState.Working or AgentState.NeedsInput;
+                    var until = running ? DateTime.UtcNow : d.Last ?? from;
+                    var v = Fact(running ? "Executando há" : "Duração", AiPage.Clock(until - from));
+                    if (running) _elapsed = v;
+                }
+                // Sem o começo do pedido, a soma é só do trecho lido.
+                if (d.Tokens > 0) Fact("Tokens neste pedido", (d.Started == null ? "ao menos " : "") + Count(d.Tokens));
+            }
+            if (a.Progress is { } p) Fact("Progresso", $"{Math.Clamp(p, 0, 100):0}%");
+            if (a.UsageSession is { } us) Fact("Uso da sessão", $"{us:0}%");
+            if (a.UsageWeekly is { } uw) Fact("Uso da semana", $"{uw:0}%");
+            if (facts.Children.Count > 0) _detail.Children.Add(facts);
+
+            void Section(string caption) => _detail.Children.Add(K.T(caption, 10, K.Faint).M(0, 4, 0, 2));
+            if (d is { Files.Count: > 0 })
+            {
+                Section($"Arquivos modificados ({d.Files.Count})");
+                var files = K.T(string.Join("  ·  ", d.Files.TakeLast(5)) + (d.Files.Count > 5 ? "  …" : ""), 12, K.Dim);
+                files.TextWrapping = TextWrapping.Wrap;
+                _detail.Children.Add(files);
+            }
+            if (d is { Steps.Count: > 0 })
+            {
+                Section("Últimas ações");
+                foreach (var step in d.Steps.TakeLast(4).Reverse())
+                {
+                    var row = K.Cols("42", "*");
+                    row.Children.Add(K.Num(step.At is { } at ? at.ToLocalTime().ToString("HH:mm") : "", 11, K.Faint));
+                    row.Children.Add(K.T(step.Text, 12, K.Dim).At(col: 1));
+                    _detail.Children.Add(row);
+                }
+            }
+
+            var note = a.State == AgentState.NeedsInput ? "Se o pedido já não estiver na ilha, responda na janela do próprio agente." : a.Note;
+            if (note.Length > 0)
+            {
+                var t = K.T(note, 11, K.Faint);
+                t.TextWrapping = TextWrapping.Wrap;
+                _detail.Children.Add(t.M(0, 6, 0, 0));
+            }
+        }
     }
 }

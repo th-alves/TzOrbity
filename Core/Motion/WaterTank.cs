@@ -1,7 +1,7 @@
 namespace TzOrbity;
 
 /// <summary>
-/// Um tanque de água visto por uma fila de janelas (as barras de cinco minutos) ou por uma só (o copo). Cada ponto da
+/// Um tanque de água visto por uma fila de janelas ou por uma só (o copo da aba Água). Cada ponto da
 /// superfície soma três coisas: o nível, que sobe ou desce quando a frente de água passa; a ondulação, que anda pelo
 /// tanque inteiro, bate nas paredes e volta; e o mar de fundo, que só existe enquanto o tempo corre.
 /// Alturas em fração da janela: 0 é o fundo, 1 é a borda de cima. Sem alocação depois de criado.

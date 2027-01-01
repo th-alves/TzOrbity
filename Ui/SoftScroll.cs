@@ -87,6 +87,9 @@ sealed class SoftScroll : ScrollViewer
     /// <summary>Altura da faixa: menor em lista baixa e quando quase tudo já cabe.</summary>
     internal static double Band(double room, double height) => Math.Min(Reach, Math.Min(height * .12, 8 + room * .6));
 
+    /// <summary>Esta rolagem tem as faixas.</summary>
+    internal bool Fades => _edges != null;
+
     /// <summary>Desliga as faixas para medir o custo delas (--sections).</summary>
     internal static bool Plain;
 

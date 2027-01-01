@@ -42,6 +42,16 @@ public static class Placement
         return slack > 0 && gap > 0 && gap <= slack ? -gap : 0;
     }
 
+    /// <summary>
+    /// Onde fica um cartão que acompanha a ilha: centrado nela, logo abaixo; com a ilha no pé da tela, logo acima. Sempre
+    /// inteiro na área de trabalho. Tudo em pixels da tela.
+    /// </summary>
+    public static Int32Rect Beside(Int32Rect area, Rect body, int w, int h, int gap)
+    {
+        int x = (int)Math.Round(body.Left + body.Width / 2 - w / 2.0), below = (int)Math.Round(body.Bottom) + gap, above = (int)Math.Round(body.Top) - gap - h;
+        return Clamp(area, x, below + h <= area.Y + area.Height || above < area.Y ? below : above, w, h);
+    }
+
     // ---------------- Modo livre (Configurações → Dimensões) ----------------
 
     /// <summary>

@@ -29,8 +29,8 @@ sealed class AgendaView : PageBase
     readonly TextBox _title = K.SlimBox("Novo evento"), _when = K.SlimBox("Dia todo");
     readonly TextBlock _hint = K.T("Use uma hora como 14:30, ou deixe vazio para o dia todo.", 11, K.Orange);
 
-    DateTime _monthStart = new(DateTime.Today.Year, DateTime.Today.Month, 1);
-    DateTime _sel = DateTime.Today;
+    DateTime _today = DateTime.Today, _sel, _monthStart;
+    readonly DispatcherTimer _minute = new();
 
     /// <summary>Um dia da grade. Os 42 nascem uma vez e só mudam de texto e cor: trocar de dia não recria nada.</summary>
     sealed class Day
@@ -46,7 +46,10 @@ sealed class AgendaView : PageBase
 
     public AgendaView()
     {
-        _todayButton = AyaKit.Pill("Hoje", () => Go(DateTime.Today), K.Accent, AyaKit.Soft(K.Accent), 28, 12, 11);
+        _sel = _today;
+        _monthStart = new(_today.Year, _today.Month, 1);
+        _minute.Tick += (_, _) => { _minute.Interval = AyaHeader.NextMinuteDelay(DateTime.Now); if (DateTime.Today != _today) Turn(DateTime.Today); };
+        _todayButton = AyaKit.Pill("Hoje", () => Go(_today), K.Accent, AyaKit.Soft(K.Accent), 28, 12, 11);
         _refresh = AyaKit.Circle("refresh", "Atualizar calendários conectados", () => _ = Svc.Calendar.RefreshIcsAsync(), 28, K.CardStrong, K.Dim, 13);
         _month.TextAlignment = TextAlignment.Center;
         _month.Width = 112;
@@ -56,7 +59,7 @@ sealed class AgendaView : PageBase
         bar.Children.Add(AyaKit.Circle("chevron-left", "Mês anterior", () => ShiftMonth(-1), 28, K.CardStrong, K.Fg, 13));
         _month.Cursor = Cursors.Hand;
         _month.ToolTip = "Voltar para hoje";
-        _month.MouseLeftButtonUp += (_, _) => Go(DateTime.Today);
+        _month.MouseLeftButtonUp += (_, _) => Go(_today);
         bar.Children.Add(_month.Vc());
         bar.Children.Add(AyaKit.Circle("chevron-right", "Próximo mês", () => ShiftMonth(1), 28, K.CardStrong, K.Fg, 13));
         Toolbar = bar;
@@ -121,7 +124,7 @@ sealed class AgendaView : PageBase
         SyncToday();
     }
 
-    void SyncToday() => _todayButton.Visibility = _tight || _sel == DateTime.Today ? Visibility.Collapsed : Visibility.Visible;
+    void SyncToday() => _todayButton.Visibility = _tight || _sel == _today ? Visibility.Collapsed : Visibility.Visible;
 
     void Arrange()
     {
@@ -164,7 +167,7 @@ sealed class AgendaView : PageBase
         int index = Array.FindIndex(_days, d => d.Date == _sel);
         _mark.Visibility = index >= 0 && index < _weeks * 7 ? Visibility.Visible : Visibility.Collapsed;
         if (_mark.Visibility != Visibility.Visible || _disc <= 0) return;
-        _mark.Background = _sel == DateTime.Today ? K.Accent : K.Fg;
+        _mark.Background = _sel == _today ? K.Accent : K.Fg;
         var to = Place(index);
         if (glide && MotionOn)
         {
@@ -347,8 +350,27 @@ sealed class AgendaView : PageBase
     // ---------------- criar ----------------
 
     public override bool KeepOpen => _title.IsKeyboardFocusWithin || _when.IsKeyboardFocusWithin;
-    public override void Shown() { Svc.Calendar.Changed += Refresh; Settings.Changed += Refresh; Refresh(); }
-    public override void Hidden() { Svc.Calendar.Changed -= Refresh; Settings.Changed -= Refresh; }
+    public override void Shown()
+    {
+        Svc.Calendar.Changed += Refresh; Settings.Changed += Refresh;
+        Turn(DateTime.Today);
+        _minute.Interval = AyaHeader.NextMinuteDelay(DateTime.Now); _minute.Start();
+    }
+    public override void Hidden() { _minute.Stop(); Svc.Calendar.Changed -= Refresh; Settings.Changed -= Refresh; }
+
+    /// <summary>
+    /// O dia virou com a aba aberta, ou guardada desde ontem. Quem estava em "hoje" continua em hoje: senão o evento novo ia para ontem.
+    /// Com um evento sendo escrito, o dia escolhido fica.
+    /// </summary>
+    internal void Turn(DateTime today)
+    {
+        bool follow = _sel == _today && _title.Text.Length == 0 && _when.Text.Length == 0;
+        bool turned = today != _today;
+        _today = today;
+        if (turned && follow) Go(today); else Refresh();
+    }
+    internal DateTime Chosen => _sel;
+    internal string Write { set => _title.Text = value; }
 
     /// <summary>Leva o cursor ao campo de evento novo.</summary>
     internal void StartEvent()
@@ -395,8 +417,7 @@ sealed class AgendaView : PageBase
 
     void Paint()
     {
-        var today = DateTime.Today;
-        RefreshMonth(today);
-        RefreshDay(today);
+        RefreshMonth(_today);
+        RefreshDay(_today);
     }
 }

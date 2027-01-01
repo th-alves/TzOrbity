@@ -407,6 +407,11 @@ public sealed class MirrorPage : PageBase
         _status.Text = requested ? (_fmtBusy ? "Trocando formato…" : "Iniciando feed…")
             : on ? "Encerrando câmera…" : "Câmera desligada";
         _off.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
+        if (!requested && Svc.Camera.Problem is { } lost)
+        {
+            _fullscreen?.Close();
+            if (_err.Text != lost) { _err.Text = lost; _ = RelistAsync(); }
+        }
         if (_live != ready) { _live = ready; Fit(); }
         _offExtras.Visibility = !requested && !on ? Visibility.Visible : Visibility.Collapsed;
         var heir = requested ? _power : _start;
@@ -418,6 +423,18 @@ public sealed class MirrorPage : PageBase
         if (ready) OnFrame();
         else _view.Source = null;
         IslandWindow.Instance?.RefreshMini();
+    }
+
+    /// <summary>A câmera caiu: a lista pode ter mudado.</summary>
+    async Task RelistAsync()
+    {
+        int generation = _generation;
+        var cameras = await Svc.Camera.ListAsync();
+        if (!Current(generation) || _busy || Svc.Camera.Requested) return;
+        string? was = _idx < _cams.Count ? _cams[_idx].Id : null;
+        _cams = cameras;
+        _idx = Math.Max(0, _cams.FindIndex(c => c.Id == was));
+        SyncCam();
     }
 
     void SyncCam()

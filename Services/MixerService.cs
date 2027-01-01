@@ -12,6 +12,9 @@ public sealed class MixerApp
     public string Name { get; init; } = "";
     public ImageSource? Icon { get; init; }
     public bool IsSystem { get; init; }
+    /// <summary>A cor do ícone; cinza claro para quem não tem cor (e para os sons do sistema).</summary>
+    public Color Tint { get; init; } = Plain;
+    internal static readonly Color Plain = Color.FromRgb(0xD8, 0xD9, 0xDE);
     public bool Active { get; internal set; }
     public float Volume { get; internal set; }
     public bool Muted { get; internal set; }
@@ -36,6 +39,7 @@ public sealed class MixerService
     readonly Dictionary<int, (string Key, string Name, string? Path)?> _procs = new();
     readonly Dictionary<string, int> _firstSeen = new();
     int _seq;
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Color> TintCache = new(StringComparer.OrdinalIgnoreCase);
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ImageSource?> IconCache = new(StringComparer.OrdinalIgnoreCase);
 
     public string DeviceName { get; private set; } = "";
@@ -44,6 +48,10 @@ public sealed class MixerService
     public IReadOnlyList<MixerDevice> Devices { get; private set; } = Array.Empty<MixerDevice>();
 
     float? _fixture;   // volume geral de mentira (--demo)
+    bool _fixtureMute;
+    internal bool Pretend => _fixture != null;
+    /// <summary>Testes: a próxima troca de saída de mentira falha.</summary>
+    internal bool FailSwitch { get; set; }
     /// <summary>Harness (--demo): apps e saídas sem tocar no áudio do PC. Não é usado pelo app.</summary>
     internal void Fixture(IReadOnlyList<MixerApp> apps, IReadOnlyList<MixerDevice> devices)
     {
@@ -103,7 +111,7 @@ public sealed class MixerService
                     }
                     if (!groups.TryGetValue(key, out var app))
                     {
-                        app = new MixerApp { Key = key, Name = name, IsSystem = sys, Icon = sys ? null : IconFor(path) };
+                        app = new MixerApp { Key = key, Name = name, IsSystem = sys, Icon = sys ? null : IconFor(path), Tint = sys ? MixerApp.Plain : TintFor(path) };
                         app.Volume = s.SimpleAudioVolume.Volume; app.Muted = s.SimpleAudioVolume.Mute;
                         groups[key] = app;
                         if (!_firstSeen.ContainsKey(key)) _firstSeen[key] = _seq++;
@@ -143,6 +151,7 @@ public sealed class MixerService
         _procs.Clear();
         _firstSeen.Clear();
         IconCache.Clear();
+        TintCache.Clear();
     }
 
     /// <summary>
@@ -214,7 +223,7 @@ public sealed class MixerService
         {
             using var s = all[i];
             int pid = (int)s.GetProcessID;
-            if (pid != 0) IconFor(ProcInfo(pid)?.Path);
+            if (pid != 0) TintFor(ProcInfo(pid)?.Path);
         }
     }
 
@@ -275,16 +284,16 @@ public sealed class MixerService
     public float MasterVolume
     {
         get { try { return _dev?.AudioEndpointVolume.MasterVolumeLevelScalar ?? _fixture ?? 0; } catch { return 0; } }
-        set { try { if (_dev != null) _dev.AudioEndpointVolume.MasterVolumeLevelScalar = Math.Clamp(value, 0f, 1f); } catch (Exception e) { Log.Write(e); } }
+        set { try { if (_dev != null) _dev.AudioEndpointVolume.MasterVolumeLevelScalar = Math.Clamp(value, 0f, 1f); else if (_fixture != null) _fixture = Math.Clamp(value, 0f, 1f); } catch (Exception e) { Log.Write(e); } }
     }
 
     public bool MasterMuted
     {
-        get { try { return _dev?.AudioEndpointVolume.Mute ?? false; } catch { return false; } }
-        set { try { if (_dev != null) _dev.AudioEndpointVolume.Mute = value; } catch (Exception e) { Log.Write(e); } }
+        get { try { return _dev?.AudioEndpointVolume.Mute ?? _fixtureMute; } catch { return false; } }
+        set { try { if (_dev != null) _dev.AudioEndpointVolume.Mute = value; else if (_fixture != null) _fixtureMute = value; } catch (Exception e) { Log.Write(e); } }
     }
 
-    public float MasterPeak { get { try { return _dev?.AudioMeterInformation.MasterPeakValue ?? 0; } catch { return 0; } } }
+    public float MasterPeak { get { try { return _dev?.AudioMeterInformation.MasterPeakValue ?? (_fixture != null ? Hum(0) : 0); } catch { return 0; } } }
 
     // ---------------- Por app
     public void SetVolume(MixerApp a, float v)
@@ -308,17 +317,43 @@ public sealed class MixerService
         try { a.Volume = s.SimpleAudioVolume.Volume; a.Muted = s.SimpleAudioVolume.Mute; } catch { }
     }
 
+    /// <summary>Som de mentira (--demo).</summary>
+    static float Hum(int seed) => (float)(.55 + .35 * Math.Sin(Environment.TickCount64 / 190.0 + seed));
+
     public float Peak(MixerApp a)
     {
+        if (_fixture != null) return a.Active ? Hum(a.Name.Length) : 0;
         float p = 0;
         foreach (var s in a.Sessions) try { p = Math.Max(p, s.AudioMeterInformation.MasterPeakValue); } catch { }
         return p;
     }
 
     // ---------------- Dispositivo padrão (IPolicyConfig: a mesma interface que o Windows e o EarTrumpet usam)
-    public bool SetDefaultDevice(string id)
+    static readonly object Switching = new();
+
+    /// <summary>
+    /// Troca a saída padrão fora da interface (o Windows pode demorar, e o dial está no meio da animação). Vale a última escolha:
+    /// uma troca que já foi substituída por outra nem é pedida. <paramref name="done"/> volta na interface, com o que aconteceu.
+    /// </summary>
+    public void SetDefaultAside(string id, Action<bool> done)
     {
-        _version++;
+        if (_stopped) return;
+        if (_fixture != null && FailSwitch) { done(false); return; }
+        if (_fixture != null) { _fixture = _fixture > .5f ? .36f : .72f; done(true); return; }      // cada aparelho tem o seu volume
+        var ui = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+        int version = _version;
+        var aside = new Thread(() =>
+        {
+            bool ok = true;
+            lock (Switching) if (Volatile.Read(ref _version) == version) ok = SetDefaultDevice(id);
+            ui.BeginInvoke(new Action(() => { if (!_stopped && _version == version) done(ok); }));
+        }) { IsBackground = true, Name = "mixer: saída" };
+        aside.SetApartmentState(ApartmentState.STA);
+        aside.Start();
+    }
+
+    static bool SetDefaultDevice(string id)
+    {
         try
         {
             var pc = (IPolicyConfig)new CPolicyConfigClient();
@@ -393,6 +428,21 @@ public sealed class MixerService
             return QueryFullProcessImageName(h, 0, sb, ref len) ? sb.ToString() : null;
         }
         finally { CloseHandle(h); }
+    }
+
+    static Color TintFor(string? path)
+    {
+        if (path == null) return MixerApp.Plain;
+        if (TintCache.TryGetValue(path, out var known)) return known;
+        return TintCache[path] = TintOf(IconFor(path));
+    }
+
+    /// <summary>A cor viva do ícone. Um ícone preto, branco ou cinza não tem uma: fica o cinza claro.</summary>
+    internal static Color TintOf(ImageSource? icon)
+    {
+        if (icon is not BitmapSource image) return MixerApp.Plain;
+        var c = CoverColor.Dominant(image);
+        return Math.Max(c.R, Math.Max(c.G, c.B)) - Math.Min(c.R, Math.Min(c.G, c.B)) < 12 ? MixerApp.Plain : c;
     }
 
     static ImageSource? IconFor(string? path)

@@ -37,6 +37,9 @@ public static class Tz
         public const double Duration = 4.2;
         public const double RestSpeed = 0.65;          // madrugada (00h–06h): a mesma expressão demora mais
         public const double SleepyAfterSeconds = 480;  // 8 min sem entrada do usuário: olhos sonolentos
+        public const double AwayAfterSeconds = 180;    // 3 min: o Mini Orb dorme e para de desenhar
+        public const double AwayWithMusicSeconds = 600; // com música pode haver alguém só ouvindo ou vendo um filme
+        public static readonly bool RestMinis = true; // a chamada e o agente param junto com ele (ver IslandWindow.Away)
         public const double StartledOpenness = 1.32;   // pico dos olhos assustados (1 = aberto normal)
 
         static double Ease(double t)
@@ -229,7 +232,29 @@ public static class Tz
         public const double ScaleFrom = 0.34;    // largura inicial da ilha (fração) ao nascer da batida
     }
 
-    /// <summary>Água dos timers e do copo (<see cref="WaterTank"/>). Larguras em janelas, alturas em fração da janela.</summary>
+    /// <summary>Barras de tempo do Foco (<see cref="BarRun"/>). Posições em barras, tempos em segundos.</summary>
+    public static class Bars
+    {
+        public const double Rise = 2.7;       // quanto a frente quer correr para cada barra que falta: freia de longe
+        public const double Ease = 11;        // a velocidade muda aos poucos (acima de 4 × Rise a frente não passa do ponto)
+        public const double Pace = 6.2;       // teto (barras/s): as doze enchem em cerca de três segundos, uma por vez
+        public const double FillK = 44, FillC = 8.6;    // cada barra atrás da frente: nasce, passa um fio do tamanho e assenta (~0,9 s)
+        public const double SwellK = 88, SwellC = 8.6;  // a barra esticando: balança uma vez e meia antes de parar
+        public const double Pull = 64;        // quanto uma barra puxa a vizinha: é o que faz a onda correr
+        public const double Throw = 2.1;      // esticada por velocidade de enchimento (DIPs)
+        public const double Tall = 6;         // maior esticada (DIPs): não encosta nos números de cima
+        public const double Kick = 46;        // empurrão da barra que se completa com o tempo correndo
+        public const double Lift = 4;         // a barra sob o mouse
+        public const double Cool = .5;        // o clarão esfriando até o laranja
+        public const double Foot = .28;       // passar de crescer do meio para subir do pé
+        public const double Creep = .02;      // avanço menor que isto (o tempo passando) não liga o relógio rápido
+        public const double Veil = .45;       // trilho da duração entrando e saindo
+        public const double Crest = 5;        // quanto essa onda levanta a ponta da barra do momento (DIPs)
+        public const double Tour = 3.6;       // com o tempo correndo, uma onda leve atravessa as barras cheias até a do momento
+        public const double Slow = 1 / 30d;   // ritmo da luz sozinha
+    }
+
+    /// <summary>Água do copo (<see cref="WaterTank"/>). Larguras em janelas, alturas em fração da janela.</summary>
     public static class Water
     {
         public const double Rise = 8;         // frequência da subida: firme, sem passar do ponto
@@ -342,7 +367,6 @@ public static class Tz
         public static readonly SpringSpec Pill = new(420, 38);              // pílula (mini/balão) ao aparecer e sumir
         public static readonly SpringSpec Dismiss = new(420, 34);            // conteúdo que recolhe junto com a forma
         public static readonly SpringSpec Rapid = new(900, 60);             // recolhimento rápido: forma e conteúdo
-        public static readonly SpringSpec RapidScale = new(600, 44);        // recolhimento rápido: escala do conteúdo
     }
 
     public static class Delays
@@ -359,7 +383,6 @@ public static class Tz
     public static class Dist
     {
         public const double Lift = -2.5;      // elevação no hover
-        public const double EnterY = 26;      // deslocamento de entrada de página
         public const double ExitY = 18;       // deslocamento de saída de página
         public const double RevealY = 18;
         public const double RevealScale = 0.94;

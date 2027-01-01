@@ -51,7 +51,9 @@ public static class UpdatePlan
     public static string DescribeLine(string installed, DateTime? build, DateTime? lastCheck, string? status)
     {
         var parts = new List<string> { "Versão instalada: " + installed };
-        if (build is { } b) parts.Add("build de " + b.ToString("dd/MM 'às' HH:mm", CultureInfo.InvariantCulture));
+#if DEBUG
+        if (build is { } b) parts.Add("build de " + b.ToString("dd/MM 'às' HH:mm", CultureInfo.InvariantCulture));      // só no ambiente de testes
+#endif
         parts.Add(lastCheck is { } l
             ? "última verificação " + l.ToString("dd/MM 'às' HH:mm", CultureInfo.InvariantCulture)
             : "ainda não verificada nesta sessão");

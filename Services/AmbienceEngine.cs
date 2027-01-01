@@ -526,6 +526,9 @@ public sealed class AmbienceMixer : ISampleProvider
     }
 
     public bool FadeDone => _fade < 0.002f;
+    internal float Fade => _fade;
+    /// <summary>A saída vai abrir de novo: o som entra no volume dele, sem herdar o resto do último desligamento.</summary>
+    public void Rewind() => _fade = FadeTarget;
 
     public int Read(float[] buffer, int offset, int count)
     {
@@ -536,11 +539,11 @@ public sealed class AmbienceMixer : ISampleProvider
             if (Volatile.Read(ref _slots[i]) is { Audible: true } layer) layer.MixInto(_acc, _tmp, frames);
 
         float mt = Master, ft = FadeTarget;
-        const float mRate = 1f / (AmbLayer.Fs * 0.12f), fRate = 1f / (AmbLayer.Fs * 12f);
+        const float mRate = 1f / (AmbLayer.Fs * 0.12f), fRate = 1f / (AmbLayer.Fs * 12f), back = 1f / (AmbLayer.Fs * 1.5f);     // some devagar; se a pessoa voltar atrás, volta logo
         for (int i = 0; i < frames; i++)
         {
             float d = mt - _master; _master += d > mRate ? mRate : d < -mRate ? -mRate : d;
-            float e = ft - _fade; _fade += e > fRate ? fRate : e < -fRate ? -fRate : e;
+            float e = ft - _fade; _fade += e > back ? back : e < -fRate ? -fRate : e;
             float x = _acc[i] * _master * _fade;
             x = x / (1f + 0.6f * Math.Abs(x));          // limitador suave (nunca estoura)
             buffer[offset + i * 2] = x; buffer[offset + i * 2 + 1] = x;

@@ -98,13 +98,13 @@ public static class Backup
     }
 
     static string Saved(string file, bool portable)
-        => $"Backup {(portable ? "portátil" : "local")} salvo ({Path.GetFileName(file)}).";
+        => portable ? $"Backup sem senha salvo ({Path.GetFileName(file)}). Abre em qualquer computador." : $"Backup salvo ({Path.GetFileName(file)}). Só abre neste computador.";
 
     static string? AskExportPath(bool portable)
     {
         var dlg = new Microsoft.Win32.SaveFileDialog
         {
-            Title = portable ? "Exportar backup portátil do TzOrbity" : "Exportar backup local do TzOrbity",
+            Title = portable ? "Exportar backup do TzOrbity sem senha" : "Exportar backup do TzOrbity só para este PC",
             Filter = "Backup do TzOrbity (*.zip)|*.zip",
             FileName = $"TzOrbity-{(portable ? "portatil" : "local")}-{DateTime.Now:yyyy-MM-dd}.zip"
         };
@@ -146,7 +146,7 @@ public static class Backup
             && Allowed(Path.GetFileName(target))) throw new IOException("Escolha outro arquivo para o backup.");
     }
 
-    public static void ExportTo(string zipPath, string? dataDir = null, bool portable = false)
+    public static void ExportTo(string zipPath, string? dataDir = null, bool portable = false, bool pinned = true)
     {
         string dir = dataDir ?? Settings.DataDir;
         RefuseDataFile(zipPath, dir);
@@ -154,7 +154,7 @@ public static class Backup
         try
         {
             using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))
-                CreateArchive(stream, dir, portable);
+                CreateArchive(stream, dir, portable, pinned);
             using (var stream = File.Open(temp, FileMode.Open, FileAccess.ReadWrite))
             {
                 stream.Flush(true);
@@ -166,16 +166,17 @@ public static class Backup
         finally { File.Delete(temp); }
     }
 
-    static void CreateArchive(Stream destination, string dir, bool portable)
+    static void CreateArchive(Stream destination, string dir, bool portable, bool pinned = true)
     {
-        if (!portable) ClipboardService.WaitForReprotect();     // imagens antigas sendo cifradas
+        pinned &= !portable;
+        if (pinned) ClipboardService.WaitForReprotect();     // imagens antigas sendo cifradas
         var files = Directory.Exists(dir)
             ? Directory.EnumerateFiles(dir).Select(Path.GetFileName)
-                .Where(n => n != null && Allowed(n) && (!portable || !IsClipboardEntry(n))).Select(n => n!).ToList()
+                .Where(n => n != null && Allowed(n) && (pinned || !IsClipboardEntry(n))).Select(n => n!).ToList()
             : new List<string>();
         // As imagens dos fixados ficam em clips\ (fora da raiz). Sem elas, restaurar o cofre deixa
         // itens de imagem apontando para PNGs inexistentes, que a carga descarta em silêncio.
-        if (!portable && Directory.Exists(Path.Combine(dir, ClipsDir)))
+        if (pinned && Directory.Exists(Path.Combine(dir, ClipsDir)))
             files.AddRange(Directory.EnumerateFiles(Path.Combine(dir, ClipsDir), "*.png")
                 .Select(p => ClipsDir + "/" + Path.GetFileName(p)));
 
@@ -267,7 +268,7 @@ public static class Backup
         LastMessage = null;
         var dlg = new Microsoft.Win32.OpenFileDialog
         {
-            Title = withoutClipboard ? "Importar dados do TzOrbity sem itens fixados" : "Importar dados do TzOrbity",
+            Title = withoutClipboard ? "Importar dados do TzOrbity e manter os itens fixados" : "Importar dados do TzOrbity",
             Filter = "Backup do TzOrbity (*.zip;*.tzbackup)|*.zip;*.tzbackup"
         };
         if (dlg.ShowDialog() != true) return 0;
@@ -347,6 +348,8 @@ public static class Backup
                 if (!bytes.AsSpan().StartsWith(signature))
                     throw new InvalidDataException("Imagem fixada inválida.");
                 using var pngStream = new MemoryStream(bytes);
+                SafeImage.Size(pngStream);
+                pngStream.Position = 0;
                 var decoder = new PngBitmapDecoder(pngStream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
                 if (decoder.Frames.Count == 0) throw new InvalidDataException("Imagem fixada vazia.");
         }
@@ -359,7 +362,7 @@ public static class Backup
         try { return AtRest.Open(bytes); }
         catch (LockedDataException e)
         {
-            throw new InvalidDataException("O backup local só abre na conta do Windows que o criou (ou está danificado). Use um backup portátil ou com senha.", e);
+            throw new InvalidDataException("Este backup só abre na conta do Windows que o criou (ou está danificado). Use um exportado com ou sem senha.", e);
         }
     }
 
@@ -368,7 +371,7 @@ public static class Backup
         try { return Dpapi.Unprotect(bytes); }
         catch (InvalidOperationException e)
         {
-            throw new InvalidDataException("Não foi possível abrir os itens fixados. O backup pode pertencer a outro perfil do Windows ou estar danificado. Use “Importar sem fixados…” para restaurar os demais dados.", e);
+            throw new InvalidDataException("Não foi possível abrir os itens fixados. O backup pode pertencer a outro perfil do Windows ou estar danificado. Use “Importar e manter fixados…” para restaurar os demais dados.", e);
         }
     }
 
@@ -572,7 +575,9 @@ public static class Backup
         Recover(dir);
         string pending = Path.Combine(dir, Pending);
         if (!File.Exists(pending)) return 0;
+        var owed = Settings.Owed.Read(Path.Combine(dir, "settings.json"));
         int count = ImportFrom(pending, dir);
+        if (count > 0) Settings.Carried = owed;
         if (count == 0)
         {
             // Reversão concluída. Preserva o ZIP para diagnóstico sem impedir a abertura.
@@ -720,7 +725,13 @@ public static class Backup
                 string target = Path.Combine(dir, $"auto-{DateTime.Now:yyyyMMdd}.zip");
                 if (!File.Exists(target))
                 {
-                    ExportTo(target);
+                    try { ExportTo(target); }
+                    catch (Exception e)
+                    {
+                        // Um item fixado estragado não pode deixar notas, tarefas e agenda sem cópia, dia após dia.
+                        Log.Write(e);
+                        ExportTo(target, pinned: false);
+                    }
                     created = target;
                     foreach (var old in Directory.GetFiles(dir, "auto-*.zip").OrderByDescending(f => f).Skip(KeepAuto))
                         try { File.Delete(old); } catch { }

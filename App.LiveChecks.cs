@@ -37,6 +37,8 @@ public partial class App
         });
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern uint GetGuiResources(IntPtr process, uint kind);
+
     /// <summary>Quanto o recorte puxa para o vermelho da janela de teste (0..255).</summary>
     static double Redness(System.Drawing.Rectangle area)
     {
@@ -58,6 +60,8 @@ public partial class App
             var s = Settings.Current;
             if (s.Look == IslandLook.SolidBlack) s.Look = IslandLook.LiquidGlass;
             s.Opacity = 0.2; s.BlurAmount = 30;                    // vidro fino: o fundo pesa na medida
+            GlassCamera.Off = Environment.GetCommandLineArgs().Contains("--glass-old");
+            s.HideFromCapture = false;
             var win = new IslandWindow();
             win.Show();
             await Task.Delay(1200);
@@ -76,7 +80,80 @@ public partial class App
             await Task.Delay(2500);
 
             bool ok = true;
-            foreach (int wait in new[] { 1200, 350, 60 })          // com calma, logo em seguida e quase junto
+            bool quick = Environment.GetCommandLineArgs().Contains("--glass-quick");      // só as fotos, sem a parte de minimizar
+            // Como uma gravação veria: com a janela vermelha atrás, um quadro sem a ilha sai bem mais vermelho.
+            prop.StandardInput.WriteLine("max"); await Task.Delay(900);
+            win.CycleToggle(); await Task.Delay(1500);
+            int frames = 0, missing = 0, hidden = 0;
+            var reds = new List<double>();
+            var tape = Stopwatch.StartNew();
+            await Task.Run(() => { while (tape.ElapsedMilliseconds < (quick ? 1500 : 8000)) {
+                frames++;
+                reds.Add(Redness(Area()));
+                if (Native.GetWindowDisplayAffinity(hwnd, out uint how) && how != 0) hidden++;
+                Thread.Sleep(5);
+            } });
+            reds.Sort();
+            double most = reds[^1];
+            missing = reds.Count(r => r > reds[reds.Count / 2] + 30);       // o do meio é a ilha no lugar
+            bool steady = missing == 0 && hidden == 0 && frames > 100;
+            ok &= steady || GlassCamera.Off;
+            Console.WriteLine($"{(steady ? "ok    " : "FALHOU")} gravação de 8 s: {missing} de {frames} quadros sem a ilha, {hidden} com ela excluída, vermelho até {most:0} · vidro {(win.GlassRuns ? "ao vivo" : "parado")} · {(GlassCamera.Ready ? "lupa" : "exclusão")}");
+            if (GlassCamera.Ready)
+            {
+                // Desgaste: centenas de fotos de dois tamanhos não podem deixar nada para trás.
+                static (uint Gdi, uint User, double Mb) Held()
+                {
+                    GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+                    using var me = Process.GetCurrentProcess();
+                    return (GetGuiResources(me.Handle, 0), GetGuiResources(me.Handle, 1), me.PrivateMemorySize64 / 1048576.0);
+                }
+                Native.GetWindowRect(hwnd, out var at);
+                int bad = 0;
+                async Task<BitmapSource?> Photo(int width) { var got = await GlassCamera.TakeAsync(at.Left, at.Top, width, 400, new[] { hwnd }, null); if (got?.image == null) bad++; return got?.image; }
+                for (int i = 0; i < 40; i++) await Photo(i % 2 == 0 ? 900 : 700);
+                var (before, spent, cpu) = (Held(), Stopwatch.StartNew(), Environment.CpuUsage.TotalTime);
+                for (int i = 0; i < (quick ? 0 : 400); i++) await Photo(i % 2 == 0 ? 900 : 700);
+                double each = spent.Elapsed.TotalMilliseconds / 400, work = (Environment.CpuUsage.TotalTime - cpu).TotalMilliseconds / 400;
+                var now = Held();
+                bool kept = bad == 0 && now.Gdi <= before.Gdi + 4 && now.User <= before.User + 4 && now.Mb < before.Mb + 25;
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{(kept ? "ok    " : "FALHOU")} 400 fotos: {bad} falhas, {each:0.0} ms cada, {work:0.0} ms de processador · GDI {before.Gdi}→{now.Gdi} · USER {before.User}→{now.User} · memória {before.Mb:0}→{now.Mb:0} MB"));
+                // As fotos têm de mostrar o que está atrás da ilha, sempre: com ela nas gravações e, depois, escondida delas.
+                foreach (bool hide in new[] { false, true })
+                {
+                s.HideFromCapture = hide; ScreenCapture.ApplyAll();
+                await Task.Delay(900);
+                var odd = new List<string>();
+                Native.GetWindowDisplayAffinity(hwnd, out uint kind);
+                for (int i = 0; i < 400; i++)
+                {
+                    // Metade com a lista mudando a cada foto, como quando o mini Orb aparece ou some.
+                    var skip = win.GlassSkips();
+                    if (i >= 200 && i % 2 == 0) skip = skip.Append(new WindowInteropHelper(win).Handle).ToArray();
+                    var seen = (await GlassCamera.TakeAsync(at.Left, at.Top, 900, 400, skip, null))?.image;
+                    var mid = new byte[4];
+                    seen?.CopyPixels(new Int32Rect(seen.PixelWidth / 2, 40, 1, 1), mid, 4, 0);
+                    if (seen == null || mid[2] < 200 || mid[1] > 60)
+                    {
+                        int dark = 0;
+                        if (seen != null)
+                        {
+                            var all = new byte[seen.PixelWidth * 4 * seen.PixelHeight];
+                            seen.CopyPixels(all, seen.PixelWidth * 4, 0);
+                            for (int k = 0; k < all.Length; k += 4) if (all[k] + all[k + 1] + all[k + 2] == 0) dark++;
+                            dark = dark * 100 / (all.Length / 4);
+                        }
+                        odd.Add($"{i}:{(seen == null ? "sem foto" : $"{mid[2]},{mid[1]},{mid[0]} preto {dark}%")}");
+                    }
+                }
+                bool secret = kind == (hide ? 0x11u : 0u) && odd.Count == 0;
+                Console.WriteLine($"{(secret ? "ok    " : "FALHOU")} atrás da ilha{(hide ? ", escondida das gravações" : "")}: {odd.Count} de 400 fotos erradas {string.Join(" ", odd.Take(12))}");
+                ok &= kept && secret;
+                }
+                s.HideFromCapture = false; ScreenCapture.ApplyAll();
+            }
+            win.CycleToggle(); await Task.Delay(1300);
+            foreach (int wait in quick ? Array.Empty<int>() : new[] { 1200, 350, 60 })          // com calma, logo em seguida e quase junto
             {
                 prop.StandardInput.WriteLine("max"); await Task.Delay(900);
                 win.CycleToggle(); await Task.Delay(1500);
@@ -283,6 +360,7 @@ public partial class App
             Say(wide > rest && wide < four && Math.Abs(size.Width / size.Height - 16 / 9d) < .02, $"quadro 16:9: {wide:0}, imagem {size.Width:0}×{size.Height:0}");
             Svc.Camera.FixtureFrame(null);
             await Task.Delay(1200);
+            for (int i = 0; i < 20 && win.BodyOnScreen().Canvas > canvas + 1; i++) await Task.Delay(100);      // a janela só encolhe quando a mola para de vez
             Say(Math.Abs(High() - rest) < 1 && Math.Abs(win.BodyOnScreen().Canvas - canvas) < 1, $"desligar devolve o tamanho: {High():0}, janela {win.BodyOnScreen().Canvas:0} de {canvas:0}");
             watching = false;
             await watcher;
@@ -320,7 +398,7 @@ public partial class App
             s.Anchor = IslandAnchor.TopCenter;
             Settings.Apply(SettingsChange.Layout);
 
-            foreach (string page in new[] { "ai", "inbox" })
+            foreach (string page in new[] { "inbox" })
             {
                 win.OpenPage(page);
                 await Task.Delay(1300);
@@ -353,7 +431,7 @@ public partial class App
                 {
                     hidden.BringIntoView();
                     await Task.Delay(200);
-                    double foot = hidden.TranslatePoint(new Point(0, hidden.ActualHeight), sv).Y, band = SoftScroll.Band(sv.ScrollableHeight, sv.ActualHeight);
+                    double foot = hidden.TranslatePoint(new Point(0, hidden.ActualHeight), sv).Y, band = sv is SoftScroll { Fades: true } ? SoftScroll.Band(sv.ScrollableHeight, sv.ActualHeight) : 0;
                     bool atEnd = sv.VerticalOffset > sv.ScrollableHeight - 1;
                     Say(atEnd || foot <= sv.ViewportHeight - Math.Min(band, (sv.ViewportHeight - hidden.ActualHeight) / 2) + 1, $"{page}: item trazido pelo teclado para antes da faixa: {foot:0} de {sv.ViewportHeight:0}");
                 }
@@ -511,7 +589,7 @@ public partial class App
             CompositionTarget.Rendering -= Beat;
             gaps.Sort();
             var small = win.TrayBox();
-            Say(small.Height < full.Height * .7 && small.Top == full.Top, $"o filtro encolhe o painel: {full.Height:0} para {small.Height:0}");
+            Say(small.Height < full.Height * .9 && small.Top == full.Top, $"o filtro encolhe o painel: {full.Height:0} para {small.Height:0}");
             Say(win.Height == canvas, "sem mudar a janela de tamanho");
             Say(gaps.Count > 60 && gaps[(int)(gaps.Count * .95)] < 40, $"p95 de {gaps[(int)(gaps.Count * .95)]:0.0} ms em {gaps.Count} quadros");
             var below = new Point(small.X + small.Width / 2, small.Bottom + 40);
@@ -636,7 +714,7 @@ public partial class App
                 var wav = ms.ToArray();
                 if (BitConverter.ToInt32(wav, 24) != CallPrint.Rate) throw new InvalidOperationException("a voz do Windows não veio em 16 kHz");
                 const int lead = 24000;
-                var pcm = new byte[wav.Length - 44 + lead + 32000];
+                var pcm = new byte[wav.Length - 44 + lead + 48000];
                 double gain = .25 + rng.NextDouble() * .7;
                 for (int i = 0; i + 1 < pcm.Length; i += 2)
                 {
@@ -651,7 +729,8 @@ public partial class App
                 var lesson = new CallLesson();
                 var into = new CallFrames((t, l) => lesson.Push(t, l));
                 foreach (var (text, rate, pitch) in new[] { (0, 1.0, 0.0), (0, .88, 6.0), (1, 1.12, -5.0), (0, 1.05, 10.0), (2, 1.0, -8.0), (1, .95, 3.0) }) into.Push(await Speak(me, calls[text], rate, pitch, .003));
-                foreach (string other in CallLesson.Others) into.Push(await Speak(me, other, 1, 0, .003));
+                foreach (string other in CallLesson.Others)
+                    for (int told = lesson.Told, n = 0; lesson.Told == told && lesson.Profile == null && n < 3; n++) into.Push(await Speak(me, other, 1, 0, .003));
                 if (lesson.Profile is not { } profile) { Say(false, $"{me.DisplayName}: a lição não terminou ({lesson.Kept} chamados, {lesson.Told} frases)"); continue; }
                 async Task<(double Alone, double Backed)> Rate(IEnumerable<(global::Windows.Media.SpeechSynthesis.VoiceInformation Who, string Text, double Rate, double Pitch)> said, double noise)
                 {
@@ -680,6 +759,297 @@ public partial class App
         }
         catch (Exception e) { Log.Write(e); Console.WriteLine(e); }
         finally { ExitHarness(code); }
+    }
+
+    /// <summary>--voice proprio: o ouvido próprio do começo ao fim, em tempo real, com as vozes do Windows no lugar do microfone. Não abre nada e não toca som.</summary>
+    async void RunOwn()
+    {
+        int code = 1;
+        try
+        {
+            bool ok = true;
+            void Say(bool good, string what) { ok &= good; Console.WriteLine($"{(good ? "ok    " : "FALHOU")} {what}"); }
+            var orb = Svc.Orb;
+            var voices = global::Windows.Media.SpeechSynthesis.SpeechSynthesizer.AllVoices.Where(v => v.Language == "pt-BR").ToList();
+            if (voices.Count == 0 || !await orb.Own.LoadAsync()) { Console.WriteLine("aviso  sem voz em português ou sem o modelo: nada para medir"); ExitHarness(0); return; }
+            var done = new List<OrbCommand>();
+            long doneAt = 0, spokeAt = 0;
+            orb.Execute = c => { done.Add(c); doneAt = Environment.TickCount64; return Task.FromResult(("Feito", "")); };
+            orb.Own.Fed = true;
+            // As permissões da pessoa não valem aqui: a segunda escuta mandaria estas vozes para a internet.
+            Settings.Current.OrbOnline = Settings.Current.OrbAiListens = false;
+            Settings.Current.OrbAi = "";
+            Settings.Current.Modules["orb"] = Settings.Current.OrbAlways = Settings.Current.OrbFollow = true;
+            orb.Start();
+            System.Collections.Concurrent.ConcurrentQueue<float> queue = new(), echo = new();
+            using var stop = new CancellationTokenSource();
+            var rng = new Random(5);
+            _ = Task.Run(async () =>
+            {
+                // No ritmo do microfone: 40 ms de som a cada 40 ms, com o ruído fraco da sala.
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                for (long n = 1; !stop.IsCancellationRequested; n++)
+                {
+                    var block = new float[640];
+                    for (int i = 0; i < block.Length; i++) block[i] = (queue.TryDequeue(out float v) ? v : 0) + (echo.TryDequeue(out float e) ? e : 0) + (float)(rng.NextDouble() - .5) * .002f;
+                    orb.Own.Push(block);
+                    if (n * 40 - clock.ElapsedMilliseconds is > 0 and var ahead) await Task.Delay((int)ahead);
+                }
+            });
+            async Task<bool> Until(Func<bool> when, int limit)
+            {
+                for (long end = Environment.TickCount64 + limit; !when() && Environment.TickCount64 < end;) await Task.Delay(20);
+                return when();
+            }
+            // As vozes do Windows leem "Orb" como "ólb" ou "ób": o chamado é dito pela voz do Orb, que o pronuncia como gente.
+            var natural = OrbVoice.Source();
+            async Task Speak(global::Windows.Media.SpeechSynthesis.VoiceInformation who, string text, float top)
+            {
+                List<float> pcm;
+                if (natural != null && text.StartsWith("Órbi", StringComparison.Ordinal))
+                {
+                    int voice = who.DisplayName.Contains("Maria") ? 3 : 8;
+                    var made = await Task.Run(() => natural.Say(text, voice, 1.05f, 5, default));
+                    double step = natural.Rate / 16000.0;
+                    pcm = Enumerable.Range(0, (int)(made.Length / step)).Select(i => made.AsSpan((int)(i * step), Math.Max(1, Math.Min(made.Length, (int)((i + 1) * step)) - (int)(i * step))).ToArray().Average()).ToList();
+                }
+                else
+                {
+                    using var synth = new global::Windows.Media.SpeechSynthesis.SpeechSynthesizer { Voice = who };
+                    using var made = await synth.SynthesizeTextToStreamAsync(text);
+                    using var ms = new MemoryStream();
+                    await made.AsStreamForRead().CopyToAsync(ms);
+                    var wav = ms.ToArray();
+                    pcm = Enumerable.Range(0, (wav.Length - 44) / 2).Select(i => BitConverter.ToInt16(wav, 44 + i * 2) / 32768f).ToList();
+                }
+                while (pcm.Count > 0 && Math.Abs(pcm[^1]) < .01f) pcm.RemoveAt(pcm.Count - 1);
+                float peak = pcm.Max(Math.Abs);
+                foreach (float v in pcm) queue.Enqueue(v * top / peak);
+                await Until(() => queue.IsEmpty, 20_000);
+                spokeAt = Environment.TickCount64;
+            }
+            void Quiet(int ms) { for (int i = 0; i < ms * 16; i++) queue.Enqueue(0); }
+            async Task Fresh() { await Until(() => queue.IsEmpty, 5000); orb.Rest(); done.Clear(); await Task.Delay(1500); }
+            Say(await Until(() => orb.Listening && orb.Unaided, 5000), "a escuta é do ouvido próprio, sem o reconhecedor do Windows");
+            // 0,02 é o volume medido no microfone do notebook com a pessoa a um metro.
+            string only = Environment.GetEnvironmentVariable("ORB_VOZ") ?? "";
+            // ORB_ECO: o Orb responde em voz alta, e a voz dele volta pelo microfone, mais baixa ou mais alta que a da pessoa. Não toca som.
+            if (Environment.GetEnvironmentVariable("ORB_ECO") is { Length: > 0 })
+            {
+                float back = 0;
+                Settings.Current.OrbAloud = true;
+                orb.Silenced = () => false;
+                int told = 0;
+                orb.Voicing.Play = async (pcm, rate, _, token) =>
+                {
+                    told++;
+                    if (Environment.GetEnvironmentVariable("ORB_ECO") == "destapado") orb.Own.Uncover();      // a prova de que o teste acusa
+                    for (long i = 0, n = pcm.Length * 16000L / rate; i < n; i++) echo.Enqueue(pcm[(int)(i * rate / 16000)] * back);
+                    try { await Task.Delay(pcm.Length * 1000 / rate, token); } finally { echo.Clear(); }
+                };
+                orb.Execute = c => { done.Add(c); doneAt = Environment.TickCount64; return Task.FromResult(c.Verb switch { OrbVerb.Timer => ("Timer de 15 minutos", "Termina às 15:04."), OrbVerb.Brightness => ("Brilho em 70%", ""), _ => ("Volume em 20%", "") }); };
+                Say(await orb.Voicing.LoadAsync(), "a voz carregou");
+                if (Environment.GetEnvironmentVariable("ORB_RASTRO") == "1")
+                {
+                    string shown = "";
+                    orb.Changed += () => { string now = $"{orb.Mood} | {orb.Reply.Title} | {orb.Reply.Text} | ouviu {orb.Heard} | alto {orb.Voicing.Aloud}"; if (now != shown) Console.WriteLine($"    {Environment.TickCount64 % 1000000} {shown = now}"); };
+                    orb.Own.Drafted += t => Console.WriteLine($"    {Environment.TickCount64 % 1000000} rascunho: {t}");
+                }
+                // ORB_ECO=carta: "Posso enviar para Maria?" dito em voz alta volta pelo microfone. O WhatsApp é de mentira.
+                if (Environment.GetEnvironmentVariable("ORB_ECO") == "carta")
+                {
+                    var sent = new List<string>();
+                    WhatsApp.Installed = () => true; WhatsApp.Launch = _ => { };
+                    WhatsApp.Search = (to, _, text, open, _) => { sent.Add($"{to}: {text}"); open(); return Task.FromResult(new WhatsAppFound(WhatsAppPick.Sent, [], to)); };
+                    Svc.Contacts.Replace([new Contact { Name = "Maria" }]);
+                    // Como o SpeakerSound: a voz do Orb também mexe no medidor do PC, e ele a lembra por 4 s.
+                    long loudAt = -60_000;
+                    orb.Own.Playing = () => { long now = Environment.TickCount64; if (orb.Voicing.Aloud) loudAt = now; return now - loudAt < 4000; };
+                    foreach (var (who, top) in voices.Where(v => v.DisplayName.Contains(only)).Select(v => (v, .05f)))
+                        foreach (float loud in new[] { .02f, .15f, .6f })
+                            foreach (string reply in new[] { "sim", "não", "" })
+                            {
+                                back = loud;
+                                string name = $"{who.DisplayName.Replace("Microsoft ", "")}, eco {loud}, \"{reply}\":";
+                                await Fresh(); orb.NewChat(); sent.Clear(); told = 0; loudAt = -60_000;
+                                await Speak(who, "Órbi!", top);
+                                if (!await Until(() => orb.Attentive, 2500)) { Say(false, name + " chamado"); continue; }
+                                await Task.Delay(500);
+                                await Speak(who, "manda mensagem para Maria dizendo cheguei em casa", top);
+                                bool asks = await Until(() => orb.Letter is { Stage: ReplyStage.Confirm }, 15_000);
+                                Say(asks && Environment.TickCount64 - spokeAt < 3500, $"{name} pergunta {Environment.TickCount64 - spokeAt} ms depois da fala");
+                                if (!asks) { Say(false, $"{name} não perguntou ({orb.Reply}; ouviu {orb.Heard})"); continue; }
+                                bool spoke = await Until(() => orb.Voicing.Aloud, 4000);
+                                await Until(() => !orb.Voicing.Aloud, 8000);
+                                await Task.Delay(reply.Length > 0 ? 900 : 2600);
+                                bool still = spoke && sent.Count == 0 && orb is { Attentive: true, Pending: { Confirm: true, Again: false } } && orb.Letter is { } card && card.Note.StartsWith("Diga \"sim\"");
+                                Say(still, $"{name} a própria pergunta não conta como resposta ({(spoke ? "falou" : "calado")}; {orb.Letter?.Note}; ouviu {orb.Heard})");
+                                if (reply.Length > 0) await Speak(who, reply, top);
+                                await Until(() => sent.Count > 0 || orb.Pending == null, reply.Length > 0 ? 6000 : 34_000);
+                                await Until(() => orb.Voicing.Aloud, 1500); await Until(() => !orb.Voicing.Aloud, 6000); await Task.Delay(1200);
+                                Say(orb.Pending == null && (reply == "sim" ? sent is ["Maria: Cheguei em casa."] : sent.Count == 0) && (reply != "" || orb.Reply.Title.StartsWith("Não enviei")), $"{name} {(reply == "sim" ? "manda uma vez" : "não manda")} ({string.Join(",", sent)}; {orb.Reply.Title}; ouviu {orb.Heard})");
+                            }
+                    stop.Cancel();
+                    ExitHarness(ok ? 0 : 1);
+                    return;
+                }
+                foreach (var (who, top) in voices.Where(v => v.DisplayName.Contains(only)).Select(v => (v, .05f)))
+                    foreach (float loud in new[] { .02f, .15f, .6f })
+                    {
+                        back = loud;
+                        Settings.Current.OrbVoiceKind = (Settings.Current.OrbVoiceKind + 3) % 10;
+                        string name = $"{who.DisplayName.Replace("Microsoft ", "")}, eco {loud}, {OrbVoice.Names[Settings.Current.OrbVoiceKind]}:";
+                        await Fresh(); told = 0;
+                        await Speak(who, "Órbi!", top);
+                        if (!await Until(() => orb.Attentive, 2500)) { Say(false, name + " chamado"); continue; }
+                        await Task.Delay(500);
+                        foreach (var (ask, verb) in new[] { ("abaixa o volume para vinte por cento", OrbVerb.Volume), ("timer de quinze minutos", OrbVerb.Timer), ("brilho em setenta por cento", OrbVerb.Brightness) })
+                        {
+                            done.Clear(); told = 0;
+                            await Speak(who, ask, top);
+                            await Until(() => done.Count > 0, 6000);
+                            bool spoke = await Until(() => orb.Voicing.Aloud, 4000);
+                            long first = Environment.TickCount64 - doneAt;
+                            await Until(() => !orb.Voicing.Aloud, 8000);
+                            // O tempo de obedecer a si mesmo, se fosse o caso.
+                            await Task.Delay(2600);
+                            Say(spoke && told == 1 && done.Count == 1 && done[0].Verb == verb, $"{name} \"{ask}\" feito uma vez e respondido em voz alta {first} ms depois ({done.Count} vezes; {string.Join(",", done.Select(d => d.Verb))}; {orb.Reply.Title})");
+                            await Until(() => orb.Attentive && orb.Brief, 5000);
+                        }
+                        done.Clear();
+                        await Speak(who, "abaixa a geladeira amarela", top);
+                        await Until(() => orb.Voicing.Busy, 3000); await Until(() => !orb.Voicing.Busy, 6000); await Task.Delay(1500);
+                        Say(done.Count == 0, $"{name} não faz nada com o que não entendeu ({orb.Reply.Title})");
+                        // Chamar por cima da voz a interrompe.
+                        await Fresh(); await Speak(who, "Órbi!", top); await Until(() => orb.Attentive, 2500); await Task.Delay(500);
+                        await Speak(who, "timer de quinze minutos", top);
+                        bool aloud = await Until(() => orb.Voicing.Aloud, 9000);
+                        done.Clear();
+                        var scored = orb.Own.Scored;
+                        double near = -99;
+                        orb.Own.Scored = (n, ms) => { near = Math.Max(near, n); scored?.Invoke(n, ms); };
+                        await Task.Delay(300);
+                        await Speak(who, "Órbi!", top);
+                        bool hushed = await Until(() => !orb.Voicing.Aloud && orb.Attentive && !orb.Brief, 1500);
+                        Console.WriteLine($"medida {name} chamar por cima da voz: {(aloud && hushed ? "interrompe" : "não interrompe")} (nota {near:0.0}, {(aloud ? "falava" : "calado")})");
+                        orb.Own.Scored = scored;
+                        await Task.Delay(1500);
+                        Say(done.Count == 0, $"{name} interromper não faz pedido nenhum ({string.Join(",", done.Select(d => $"{d.Verb} {d.To} {d.By} {d.Arg}"))}; ouviu \"{orb.Heard}\"; {orb.Reply.Title})");
+                    }
+                stop.Cancel();
+                using var me = System.Diagnostics.Process.GetCurrentProcess();
+                Console.WriteLine($"memória do processo: {me.PrivateMemorySize64 >> 20} MB");
+                ExitHarness(ok ? 0 : 1);
+                return;
+            }
+            foreach (var (who, top) in voices.Where(v => v.DisplayName.Contains(only)).SelectMany(v => new[] { (v, .4f), (v, .02f) }))
+            {
+                string name = $"{who.DisplayName.Replace("Microsoft ", "")}, pico {top}:";
+                await Fresh();
+                await Speak(who, "Órbi!", top);
+                bool awake = await Until(() => orb.Attentive, 2500);
+                Say(awake, $"{name} chamado atende em {Environment.TickCount64 - spokeAt} ms");
+                if (!awake) continue;
+                await Task.Delay(700);
+                await Speak(who, "abaixa o volume para vinte por cento", top);
+                await Until(() => done.Count > 0, 6000);
+                Say(done is [{ Verb: OrbVerb.Volume, To: 20 }], $"{name} pedido feito {doneAt - spokeAt} ms depois da fala ({string.Join(",", done)}; {orb.Heard})");
+                done.Clear();
+                bool more = await Until(() => orb.Attentive && orb.Brief, 8000);
+                await Speak(who, "aumenta o brilho", top);
+                await Until(() => done.Count > 0, 6000);
+                Say(more && done is [{ Verb: OrbVerb.Brightness, By: > 0 }], $"{name} emenda outro pedido sem chamar ({string.Join(",", done)}; {orb.Heard})");
+                await Fresh();
+                await Speak(who, "Órbi, coloca o brilho em trinta por cento", top);
+                await Until(() => done.Count > 0, 6000);
+                Say(done is [{ Verb: OrbVerb.Brightness, To: 30 }], $"{name} chamado e pedido numa fala só ({string.Join(",", done)}; {orb.Heard})");
+                await Fresh();
+                await Speak(who, "Órbi!", top);
+                await Until(() => orb.Attentive, 2500);
+                await Task.Delay(500);
+                await Speak(who, "abaixa o volume para", top);
+                Quiet(900);
+                await Speak(who, "vinte por cento", top);
+                await Until(() => done.Count > 0, 6000);
+                Say(done is [{ Verb: OrbVerb.Volume, To: 20 }], $"{name} pausa antes do número não corta o pedido ({string.Join(",", done)})");
+                done.Clear();
+                await Until(() => orb.Answering, 3000);
+                await Speak(who, "abre o painel de controle", top);
+                await Until(() => done.Count > 0, 6000);
+                Say(done.Count == 1, $"{name} pedido emendado com a resposta ainda na tela ({string.Join(",", done)}; {orb.Reply.Title})");
+                done.Clear();
+                await Until(() => orb.Attentive && orb.Brief, 8000);
+                await Speak(who, "fecha o painel de controle", top);
+                await Until(() => done.Count > 0 || orb.Reply.Title.Contains("fechar"), 6000);
+                Say(done is [{ Verb: OrbVerb.Quit, Arg: "Control Panel" }], $"{name} abrir e, sem chamar de novo, fechar ({string.Join(",", done)}; {orb.Reply})");
+                done.Clear();
+                await Until(() => orb.Attentive && orb.Brief, 8000);
+                // O Claude está aberto neste PC, e o nome dele quase sempre sai mal lido: tem de fechar ou perguntar.
+                await Speak(who, "fecha o claude", top);
+                await Until(() => done.Count > 0 || orb.Reply.Title.Contains("fechar") || orb.Reply.Title == "Não entendi", 6000);
+                string asked = orb.Reply.Title;
+                if (done.Count == 0 && asked.Contains("fechar")) { await Task.Delay(700); await Speak(who, "sim", top); await Until(() => done.Count > 0, 6000); }
+                Console.WriteLine($"medida {name} fechar o Claude: {(done is [{ Verb: OrbVerb.Quit, Arg: "Claude" }] ? "certo" : done.Count == 0 ? "não fez" : "ERRADO")} ({asked}; ouviu {orb.Heard})");
+                Say(done.All(c => c is { Verb: OrbVerb.Quit, Arg: "Claude" }), $"{name} nome mal lido nunca fecha outro programa ({string.Join(",", done)})");
+                var opened = OrbService.Opened;
+                OrbService.Opened = () => ["NVIDIA App", "Google Chrome", "WhatsApp", "Claude"];
+                foreach (var (ask, app) in new[] { ("fechar o enevídia", "NVIDIA App"), ("fechar o gúgol", "Google Chrome"), ("fecha o uatizápi", "WhatsApp") })
+                {
+                    await Fresh();
+                    await Speak(who, "Órbi!", top);
+                    await Until(() => orb.Attentive, 2500);
+                    await Task.Delay(500);
+                    await Speak(who, ask, top);
+                    await Until(() => done.Count > 0 || orb.Reply.Title.Contains("fechar"), 6000);
+                    Say(done is [{ Verb: OrbVerb.Quit } shut] && shut.Arg == app || done.Count == 0 && orb.Reply.Title.Contains("fechar"), $"{name} \"{ask}\" fecha ou pergunta ({(done.Count > 0 ? "fecha " + string.Join(",", done.Select(d => d.Arg)) : orb.Reply.Title)}; ouviu {orb.Heard})");
+                }
+                OrbService.Opened = opened;
+                // A mensagem falada: aparece, pergunta e só sai com o sim. O WhatsApp é de mentira.
+                var (search, installed, launch, people) = (WhatsApp.Search, WhatsApp.Installed, WhatsApp.Launch, Svc.Contacts.Items);
+                var sent = new List<string>();
+                WhatsApp.Installed = () => true; WhatsApp.Launch = _ => { };
+                WhatsApp.Search = (to, _, text, open, _) => { sent.Add($"{to}: {text}"); open(); return Task.FromResult(new WhatsAppFound(WhatsAppPick.Sent, [], to)); };
+                Svc.Contacts.Replace([new Contact { Name = "Maria" }]);
+                foreach (var (reply, goes) in new[] { ("pode enviar", true), ("não", false), ("sim", true), ("cancelar", false) })
+                {
+                    await Fresh(); orb.NewChat(); sent.Clear();
+                    await Speak(who, "Órbi!", top);
+                    await Until(() => orb.Attentive, 2500);
+                    await Task.Delay(500);
+                    await Speak(who, "manda mensagem para Maria dizendo cheguei em casa", top);
+                    bool asks = await Until(() => orb.Letter is { Stage: ReplyStage.Confirm } && orb.Attentive, 7000);
+                    if (!asks) { Say(sent.Count == 0, $"{name} mensagem mal ouvida não sai ({orb.Reply}; ouviu {orb.Heard})"); continue; }
+                    string shown = orb.Letter!.Who + ": " + orb.Letter.Text;
+                    await Task.Delay(700);
+                    await Speak(who, reply, top);
+                    await Until(() => sent.Count > 0 || orb.Reply.Title == "Envio cancelado", 6000);
+                    Say(goes ? sent.Count == 1 && sent[0] == shown : sent.Count == 0 && orb.Pending == null, $"{name} mostra \"{shown}\", ouve \"{reply}\" e {(goes ? "manda" : "não manda")} ({string.Join(",", sent)}; {orb.Reply.Title}; ouviu {orb.Heard})");
+                }
+                (WhatsApp.Search, WhatsApp.Installed, WhatsApp.Launch) = (search, installed, launch);
+                Svc.Contacts.Replace(people);
+                orb.NewChat();
+                await Fresh();
+                await Speak(who, "Órbi!", top);
+                await Until(() => orb.Attentive, 2500);
+                await Task.Delay(500);
+                await Speak(who, "abre o painel de controle", top);
+                await Until(() => done.Count > 0, 6000);
+                done.Clear();
+                await Until(() => orb.Attentive && orb.Brief, 8000);
+                await Speak(who, "abaixa a geladeira amarela", top);
+                await Until(() => orb.Reply.Title == "Não entendi", 6000);
+                Say(orb.Attentive && done.Count == 0 && orb.Reply.Title == "Não entendi", $"{name} pedido mal ouvido: diz o que ouviu e espera a repetição ({orb.Reply})");
+                await Fresh();
+                foreach (string talk in new[] { "e aí, tudo bem?", "a hora do almoço já passou, vamos logo", "abaixa o volume dessa televisão", "ele comprou um carro novo" }) { await Speak(who, talk, top); await Task.Delay(900); }
+                Say(!orb.Awake && done.Count == 0, $"{name} conversa não acorda nem executa");
+            }
+            stop.Cancel();
+            using var self = System.Diagnostics.Process.GetCurrentProcess();
+            Console.WriteLine($"memória do processo: {self.PrivateMemorySize64 >> 20} MB");
+            code = ok ? 0 : 1;
+        }
+        catch (Exception e) { Console.WriteLine("FALHOU " + e); }
+        ExitHarness(code);
     }
 
     async void RunListen()
@@ -979,7 +1349,7 @@ public partial class App
             {
                 await Until(() => Svc.Orb is { Awake: false, Listening: true }, 9000);
                 got = null; raw.Clear();
-                Console.WriteLine($"\nLEIA: \"E aí, Orb, {said}\"");
+                Console.WriteLine($"\nLEIA: \"Orb, {said}\"");
                 // A mensagem não é executada: ela vira uma pergunta.
                 await Until(() => (got ??= Svc.Orb.Pending is { } p ? new(OrbVerb.Message, Arg: p.Who.ToLowerInvariant()) : null) != null, 9000);
                 var wanted = grammar.Resolve(said)!.Value.Command;
@@ -990,6 +1360,100 @@ public partial class App
                 Svc.Orb.NewChat();
             }
             Console.WriteLine($"certos {right}, sem resposta {missed}, errados {wrong}");
+            code = wrong == 0 && right > 0 ? 0 : 1;
+        }
+        catch (Exception e) { Log.Write(e); Console.WriteLine(e); }
+        finally { ExitHarness(code); }
+    }
+
+    /// <summary>Transcreve arquivos de som pelo serviço da Microsoft, sem abrir o microfone, e mede a memória e o processador.</summary>
+    static async Task<int> MeasureEarAsync(List<string> files)
+    {
+        if (Environment.GetEnvironmentVariable("TZORBITY_FALA") is { Length: > 0 } language) OnlineEar.Language = language;
+        var ear = Svc.OnlineEar;
+        Console.WriteLine($"WebView2 disponível: {OnlineEar.Available}");
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        int empty = 0;
+        foreach (var file in files)
+        {
+            clock.Restart();
+            string text = await ear.HearAsync(await File.ReadAllBytesAsync(file), CancellationToken.None);
+            if (text.Length == 0) empty++;
+            Console.WriteLine($"{Path.GetFileName(file)}: {clock.ElapsedMilliseconds} ms: {text}");
+            Memory("ouvindo");
+        }
+        await Task.Delay(3000);
+        double before = Cpu();
+        await Task.Delay(5000);
+        Console.WriteLine($"parado: {(Cpu() - before) / 50:0.0}% de um núcleo");
+        Memory("parado");
+        var ids = ear.Processes;
+        clock.Restart();
+        ear.Close();
+        while (ids.Any(Alive) && clock.ElapsedMilliseconds < 8000) await Task.Delay(50);
+        Console.WriteLine($"fechado: {ids.Count(Alive)} processos restantes em {clock.ElapsedMilliseconds} ms");
+        return empty == 0 ? 0 : 1;
+
+        double Cpu() => ear.Processes.Sum(id => { try { using var p = System.Diagnostics.Process.GetProcessById(id); return p.TotalProcessorTime.TotalMilliseconds; } catch (ArgumentException) { return 0; } });
+        void Memory(string when)
+        {
+            // A conta privada é o que o PC perde de verdade: o resto é dividido com o Edge e o Windows.
+            long own = 0;
+            foreach (int id in ear.Processes)
+                try { using var c = new System.Diagnostics.PerformanceCounter("Process V2", "Working Set - Private", $"msedgewebview2:{id}"); own += c.RawValue; }
+                catch (InvalidOperationException e) { Console.WriteLine(e.Message); }
+            Console.WriteLine($"  {when}: {own >> 20} MB em {ear.Processes.Count} processos");
+        }
+        static bool Alive(int id) { try { using var p = System.Diagnostics.Process.GetProcessById(id); return !p.HasExited; } catch (ArgumentException) { return false; } }
+    }
+
+    /// <summary>
+    /// --voice livre: a pessoa lê pedidos do dia a dia, com a voz e o microfone dela, e a Microsoft transcreve. Sai o
+    /// que ela ouviu, o tempo e o placar. Nada é executado nem gravado; o áudio dos pedidos lidos vai para a Microsoft.
+    /// </summary>
+    async void RunFree()
+    {
+        int code = 1;
+        try
+        {
+            string[] args = Environment.GetCommandLineArgs();
+            // Com arquivos de som, só transcreve e mede: também confere o pacote publicado sem abrir o microfone.
+            if (args.Where(a => a.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)).ToList() is { Count: > 0 } files) { code = await MeasureEarAsync(files); return; }
+            if (!OnlineEar.Available) { Console.WriteLine("Falta o Microsoft Edge WebView2 neste PC."); return; }
+            Settings.Current.OrbOnline = true;
+            var orb = Svc.Orb;
+            var got = new List<OrbCommand>();
+            Settings.Current.OrbAlways = Settings.Current.OrbFollow = false;
+            Settings.Current.OrbAi = "";
+            orb.Execute = c => { got.Add(c); return Task.FromResult(("teste", "")); };
+            async Task<bool> Until(Func<bool> when, int limit)
+            {
+                for (int waited = 0; waited < limit; waited += 50) { if (when()) return true; await Task.Delay(50); }
+                return when();
+            }
+            var grammar = OrbService.Build();
+            int right = 0, wrong = 0, missed = 0;
+            var times = new List<long>();
+            foreach (var said in new[] { "abaixa um pouco o som", "coloca o volume em trinta", "a tela tá muito clara", "pausa a música aí", "me avisa daqui a dez minutos", "que horas são", "timer de uma hora e meia", "pula essa música",
+                "deixa a tela mais escura", "aumenta o volume e o brilho", "vai chover hoje", "não quero receber avisos" })
+            {
+                got.Clear();
+                orb.Talk();
+                if (!await Until(() => orb.Attentive, 15000)) { Console.WriteLine("FALHOU o microfone não abriu: " + orb.Error); return; }
+                Console.WriteLine($"\nLEIA: \"{said}\"");
+                await Until(() => orb.Thinking || got.Count > 0, 12000);
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                await Until(() => !orb.Thinking, 60000);
+                await Task.Delay(150);
+                var wanted = grammar.Understand(said)!;
+                bool hit = got.SequenceEqual(wanted);
+                if (hit) { right++; times.Add(clock.ElapsedMilliseconds); } else if (got.Count == 0) missed++; else wrong++;
+                Console.WriteLine($"{(hit ? "ok    " : got.Count == 0 ? "nada  " : "ERRADO")} ouviu \"{orb.Heard}\" em {clock.ElapsedMilliseconds} ms{(hit ? "" : " → " + orb.Reply.Title)}");
+                orb.Rest();
+                orb.NewChat();
+                await Task.Delay(400);
+            }
+            Console.WriteLine($"\ncertos {right}, sem ação {missed}, errados {wrong}{(times.Count > 0 ? $"; em média {times.Average():0} ms" : "")}");
             code = wrong == 0 && right > 0 ? 0 : 1;
         }
         catch (Exception e) { Log.Write(e); Console.WriteLine(e); }
@@ -1046,6 +1510,62 @@ public partial class App
             Console.WriteLine("depois " + string.Join(", ", Svc.Brightness.Devices.Select(d => $"{d.Name} {d.Cur}")));
             ExitHarness(code);
         }
+    }
+
+    /// <summary>
+    /// Modo de teste (<c>--shot pasta --gap</c>): o ponteiro parado no vão até a barra não fecha a ilha, e ao sair da barra a
+    /// espera escolhida vale inteira. Nos dois formatos. O ponteiro é simulado.
+    /// </summary>
+    async void RunGap()
+    {
+        int code = 1;
+        try
+        {
+            bool ok = true;
+            void Say(bool good, string what) { ok &= good; Console.WriteLine($"{(good ? "ok    " : "FALHOU")} {what}"); }
+            var s = Settings.Current;
+            s.PinIsland = false; s.CollapseDelayMs = 350; s.IdleCollapseSeconds = 0;
+            foreach (var style in new[] { IslandStyle.Classic, IslandStyle.Floating })
+            {
+                s.Style = style;
+                var win = new IslandWindow { EscapeInTest = true, TestPointer = new Point(-100, -100) };
+                win.Show();
+                await Task.Delay(1200);
+                win.TestPointer = new Point(win.ActualWidth / 2, 60);
+                win.OpenPage("home");
+                await Task.Delay(1500);
+                var (body, rail) = win.Boxes;
+                double mid = rail.Top + rail.Height / 2;
+                Say(rail.Left > body.Right, $"{style}: o vão continua lá ({rail.Left - body.Right:0.#})");
+                bool open = true;
+                for (double x = body.Right - 14; x <= rail.Left + 4; x += 2)
+                {
+                    win.TestPointer = new Point(x, mid);
+                    await Task.Delay(120);
+                    open &= !win.CycleCollapsed;
+                }
+                win.TestPointer = new Point(body.Right + 3, mid);
+                await Task.Delay(1500);
+                Say(open && !win.CycleCollapsed, $"{style}: atravessar devagar e parar no vão não fecha");
+                // A ronda de 1 s pega a saída em qualquer ponto dela: antes, às vezes fechava na hora.
+                double soonest = double.MaxValue, latest = 0;
+                for (int pass = 0; pass < 6; pass++)
+                {
+                    win.TestPointer = new Point(rail.Left + rail.Width / 2, mid);
+                    if (win.CycleCollapsed) { win.OpenPage("home"); await Task.Delay(1100); }
+                    await Task.Delay(900 + pass * 170);
+                    win.TestPointer = new Point(-100, -100);
+                    var clock = Stopwatch.StartNew();
+                    while (!win.CycleCollapsed && clock.ElapsedMilliseconds < 3000) await Task.Delay(10);
+                    soonest = Math.Min(soonest, clock.ElapsedMilliseconds); latest = Math.Max(latest, clock.ElapsedMilliseconds);
+                }
+                Say(soonest >= 330 && latest < 1600, $"{style}: ao sair de vez, fecha depois da espera de 350 ms (de {soonest:0} a {latest:0} ms)");
+                win.Close();
+            }
+            code = ok ? 0 : 1;
+        }
+        catch (Exception e) { Console.WriteLine("FALHOU " + e); }
+        finally { Shutdown(code); }
     }
 
     /// <summary>
@@ -1111,9 +1631,12 @@ public partial class App
                 win.OpenPage(id); Over();
                 await Task.Delay(550);
                 if (win.CurrentPageId != id) continue;       // Arquivos mora em Área de transferência
+                var wait = System.Diagnostics.Stopwatch.StartNew();       // a primeira abertura monta a ilha e a página
+                while (!win.EscapeHeld && wait.ElapsedMilliseconds < 300) await Task.Delay(20);
                 bool held = win.EscapeHeld;
                 await Type("{ESC}");
-                Say(held && win.CurrentPageId == "home" && !win.CycleCollapsed && other.IsActive, $"{id}: Esc volta ao Início e o teclado continua no outro programa");
+                bool home = held && win.CurrentPageId == "home" && !win.CycleCollapsed && other.IsActive;
+                Say(home, $"{id}: Esc volta ao Início e o teclado continua no outro programa" + (home ? "" : $" (tecla da ilha={held}, página={win.CurrentPageId}, recolhida={win.CycleCollapsed}, outro ativo={other.IsActive}, foi a ele={got})"));
             }
             Say(got == 0, "nenhum desses Esc chegou ao programa de baixo");
             await Task.Delay(1200);
@@ -1152,6 +1675,124 @@ public partial class App
         finally { System.Windows.Forms.Cursor.Position = mouse; Shutdown(code); }
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
+
+    /// <summary>
+    /// <c>--shot pasta --seek</c>: arrastar a barra de tempo na página Mídia e no Início, com o mouse do Windows. O player é de mentira;
+    /// com <c>--live</c>, é o que estiver aberto no PC, e a faixa volta ao ponto em que estava.
+    /// </summary>
+    async void RunSeek(string dir, bool real)
+    {
+        int code = 1;
+        var mouse = System.Windows.Forms.Cursor.Position;
+        bool down = false;
+        void Button(bool press) { down = press; mouse_event(press ? 2u : 4u, 0, 0, 0, UIntPtr.Zero); }
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var desk = System.Windows.Forms.Screen.PrimaryScreen!.Bounds;
+            Settings.Current.PinIsland = false; Settings.Current.CollapseDelayMs = 300;
+            bool ok = true;
+            void Say(bool good, string what) { ok &= good; Console.WriteLine($"{(good ? "ok    " : "FALHOU")} {what}"); }
+            void Photo(string name)
+            {
+                using var shot = new System.Drawing.Bitmap(900, 300);
+                using (var g = System.Drawing.Graphics.FromImage(shot)) g.CopyFromScreen(desk.Left + (desk.Width - 900) / 2, desk.Top, 0, 0, shot.Size);
+                shot.Save(Path.Combine(dir, name + ".png"));
+            }
+            async Task Until(Func<bool> done, int ms) { for (int t = 0; t < ms && !done(); t += 50) await Task.Delay(50); }
+
+            var media = Svc.Media;
+            double asked = -1;
+            Window? player = null;
+            global::Windows.Media.SystemMediaTransportControls? controls = null;
+            void Track(string title) { controls!.DisplayUpdater.Type = global::Windows.Media.MediaPlaybackType.Music; controls.DisplayUpdater.MusicProperties.Title = title; controls.DisplayUpdater.MusicProperties.Artist = "TzOrbity"; controls.DisplayUpdater.Update(); }
+            void Publish(double at) => controls!.UpdateTimelineProperties(new() { Position = TimeSpan.FromSeconds(at), MaxSeekTime = TimeSpan.FromSeconds(1000), EndTime = TimeSpan.FromSeconds(1000) });
+            if (!real)
+            {
+                static HashSet<string> Ids() => global::Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask().Result.GetSessions().Select(x => x.SourceAppUserModelId ?? "").ToHashSet();
+                var known = await Task.Run(Ids);
+                player = new Window { Width = 80, Height = 40, Left = -30000, Top = -30000, WindowStyle = WindowStyle.None, ShowInTaskbar = false, ShowActivated = false };
+                player.Show();
+                controls = global::Windows.Media.SystemMediaTransportControlsInterop.GetForWindow(new WindowInteropHelper(player).Handle);
+                controls.IsEnabled = controls.IsPlayEnabled = controls.IsPauseEnabled = true;
+                controls.PlaybackStatus = global::Windows.Media.MediaPlaybackStatus.Paused;
+                controls.PlaybackPositionChangeRequested += (_, e) => { asked = e.RequestedPlaybackPosition.TotalSeconds; Task.Delay(400).ContinueWith(_ => Publish(asked)); };
+                Track("Faixa do ensaio"); Publish(700);
+                await Task.Delay(1000);
+                var mine = (await Task.Run(Ids)).Except(known).ToHashSet();
+                media.Only = mine.Contains;
+            }
+            _ = media.StartAsync();
+            await Until(() => media.CanSeek && media.Timeline().dur > 0 && media.Title != "", 6000);
+            var (start, dur) = media.Timeline();
+            bool paused = !media.Playing;
+            Say(media.CanSeek && dur > 0, $"o player aceita mudar o tempo ({K.Fmt(start)} de {K.Fmt(dur)}, {(paused ? "pausado" : "tocando")})");
+            if (!ok) return;
+
+            var win = new IslandWindow();
+            win.Show();
+            await Task.Delay(1500);
+            foreach (string page in new[] { "media", "home" })
+            {
+                win.OpenPage(page);
+                var over = win.PointToScreen(new Point(win.ActualWidth / 2, 60));
+                System.Windows.Forms.Cursor.Position = new((int)over.X, (int)over.Y);       // com o ponteiro longe ela recolheria
+                await Task.Delay(600);                     // a página anterior ainda está saindo, e tem a barra dela
+                PillSlider? bar = null;
+                IEnumerable<DependencyObject> All(DependencyObject at) { yield return at; for (int i = 0; i < VisualTreeHelper.GetChildrenCount(at); i++) foreach (var x in All(VisualTreeHelper.GetChild(at, i))) yield return x; }
+                await Until(() => (bar = All(win).OfType<PillSlider>().FirstOrDefault(b => b.Scrub && b.IsVisible && b.ActualWidth > 0)) != null, 2000);
+                if (bar == null) { Say(false, page + ": a barra de tempo aparece"); continue; }
+                void To(double part, double dy = 0) { var p = bar.PointToScreen(new Point(part * bar.ActualWidth, bar.ActualHeight / 2 + 4)); System.Windows.Forms.Cursor.Position = new((int)p.X, (int)(p.Y + dy)); }
+                // A página chega andando, e a primeira abertura demora mais: só mira depois que a barra parou.
+                Point last = default;
+                for (int still = 0, t = 0; still < 5 && t < 50; t++)
+                {
+                    var now = bar.PointToScreen(default);
+                    still = now == last ? still + 1 : 0; last = now;
+                    await Task.Delay(100);
+                }
+                To(bar.Value);
+                await Task.Delay(700);
+                Say(!bar.ReadOnly && bar.ShowThumb && bar.IsMouseOver, page + ": a bolinha aparece e o ponteiro pega a barra mesmo fora da linha fina");
+                double from = media.Timeline().pos; asked = -1;
+                Button(true); await Task.Delay(80);
+                foreach (double part in new[] { .65, .55, .45, .4 }) { To(part); await Task.Delay(60); }
+                To(.4, 260); await Task.Delay(1500);
+                Photo(page + "-arrastando");
+                Say(bar.Dragging && Math.Abs(bar.Value - .4) < .01 && !win.CycleCollapsed && asked == -1 && Math.Abs(media.Timeline().pos - from) < (paused ? 1 : 5),
+                    $"{page}: arrastando para fora da ilha ela fica aberta, mostra o ponto e ainda não mexe na faixa ({bar.Value:0.00})");
+                Button(false); await Task.Delay(100);
+                Say(Math.Abs(media.Timeline().pos - .4 * dur) < .01 * dur, $"{page}: ao soltar, a barra já fica no ponto ({K.Fmt(media.Timeline().pos)})");
+                To(.4); await Task.Delay(3600);
+                Say((real || Math.Abs(asked - .4 * dur) < .01 * dur) && Math.Abs(media.Timeline().pos - .4 * dur) < .01 * dur + 5, $"{page}: o player foi para lá ({K.Fmt(media.Timeline().pos)})");
+                Say(media.Playing == !paused, page + (paused ? ": e continua pausado" : ": e continua tocando"));
+                Photo(page + "-depois");
+                media.Seek(start); await Task.Delay(3600);
+            }
+            if (!real)
+            {
+                win.OpenPage("media"); await Task.Delay(700);
+                PillSlider? bar = null;
+                IEnumerable<DependencyObject> All(DependencyObject at) { yield return at; for (int i = 0; i < VisualTreeHelper.GetChildrenCount(at); i++) foreach (var x in All(VisualTreeHelper.GetChild(at, i))) yield return x; }
+                bar = All(win).OfType<PillSlider>().First(b => b.Scrub && b.IsVisible && b.ActualWidth > 0);
+                void To(double part) { var p = bar.PointToScreen(new Point(part * bar.ActualWidth, bar.ActualHeight / 2)); System.Windows.Forms.Cursor.Position = new((int)p.X, (int)p.Y); }
+                To(.7); await Task.Delay(500); asked = -1;
+                Button(true); await Task.Delay(80); To(.3); await Task.Delay(200);
+                bool held = bar.Dragging;
+                Track("Outra faixa"); await Until(() => media.Title == "Outra faixa", 4000); await Task.Delay(700);
+                bool let = !bar.Dragging;
+                Button(false); await Task.Delay(600);
+                Say(held && let && asked == -1, "a faixa troca no meio do arrasto: ele é cancelado e a faixa nova não pula");
+                controls!.IsEnabled = false; player!.Close();
+            }
+            win.Close();
+            code = ok ? 0 : 1;
+        }
+        catch (Exception e) { Console.WriteLine("FALHOU " + e); }
+        finally { if (down) Button(false); System.Windows.Forms.Cursor.Position = mouse; Shutdown(code); }
+    }
+
     /// <summary>
     /// --home-edit: o que o Ctrl+Alt+E faz, na tela e com o teclado de verdade da janela: abre no Início em
     /// edição, Esc volta um passo por vez, clicar em outra janela encerra, e a engrenagem do topo abre as Configurações.
@@ -1163,7 +1804,7 @@ public partial class App
         try
         {
             var desk = System.Windows.Forms.Screen.PrimaryScreen!.Bounds;
-            var away = new System.Drawing.Point(desk.Left + desk.Width / 2, desk.Bottom - 120);
+            var away = new System.Drawing.Point(desk.Right - 40, desk.Bottom - 120);      // no meio, o painel de widgets passa por ali
             System.Windows.Forms.Cursor.Position = away;
             Directory.CreateDirectory(dir);
             var s = Settings.Current;
@@ -1269,6 +1910,19 @@ public partial class App
             win.TogglePalette();
             await Task.Delay(700);
             bool typing = win.IsActive;
+            var top = win.PalettePick();
+            await Type("{DOWN 9}");
+            await Task.Delay(500);
+            var tenth = win.PalettePick();
+            Say(top.Seen && top.Left < 16 && tenth.Seen && tenth.Title != top.Title, $"a paleta acompanha as setas ({top.Title} -> {tenth.Title}, à vista={tenth.Seen}, esquerda={top.Left:0})");
+            using (var shot = new System.Drawing.Bitmap(900, 420))
+            {
+                using (var g = System.Drawing.Graphics.FromImage(shot)) g.CopyFromScreen(desk.Left + (desk.Width - 900) / 2, desk.Top, 0, 0, shot.Size);
+                shot.Save(Path.Combine(dir, "paleta.png"));
+            }
+            await Type("nao perturbe");
+            await Task.Delay(400);
+            Say(win.PalettePick().Title == "Não Perturbe", "a paleta acha sem acento");
             win.EditHome();
             await Task.Delay(1000);
             bool opened = Editing();

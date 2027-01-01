@@ -150,7 +150,6 @@ public sealed class FocusService
         Settings.Apply(SettingsChange.Behavior);
         Changed();
     }
-    public void PomoSkip() { CompletePomo(false); }
 
     // ---------- Timer ----------
     public void TimerToggle() { if (Timer.Running) Timer.Pause(); else Timer.Start(); Changed(); }
@@ -216,7 +215,7 @@ public sealed class FocusService
         {
             Pomo.Completed++;
             // Histórico: entra o tempo configurado da sessão (pausa não conta, e pular fase não grava).
-            _hist.Data.Add(DateOnly.FromDateTime(DateTime.Now), S.FocusMinutes);
+            _hist.Data.Finish(DateTime.Now, S.FocusMinutes);
             _hist.Save();
         }
         Pomo.Phase = wasFocus
@@ -226,7 +225,8 @@ public sealed class FocusService
         if (notify)
         {
             // Fim do foco: o próprio aviso carrega o resumo do que chegou enquanto você estava concentrado.
-            var held = wasFocus ? Hub.TakeHeld() : new List<InboxItem>();
+            // Com o Não Perturbe ligado pela pessoa a fila continua: quem a entrega é o fim do silêncio.
+            var held = wasFocus && !Dnd.UserQuiet ? Hub.TakeHeld() : new List<InboxItem>();
             string txt = wasFocus ? $"Hora de descansar ({Pomo.PhaseLabel.ToLowerInvariant()})." : "Vamos voltar ao foco.";
             if (held.Count > 0) txt += held.Count == 1 ? " 1 notificação esperando." : $" {held.Count} notificações esperando.";
             Hub.Notify("Foco", wasFocus ? "Sessão de foco concluída" : "Pausa terminou", txt, true, bypassDnd: true);
@@ -331,20 +331,23 @@ public sealed class WaterTracker
     }
 
     bool _started;
+    string? _told;          // o dia que as telas já conhecem: quem lê os copos antes do relógio também vira o dia
 
     public void Start()
     {
         if (_started || _stopped) return;
         _started = true;
+        _ = Glasses; _told = _s.Data.Date;
         _t.Tick += OnTick;
         _t.Start();
     }
 
     void OnTick(object? sender, EventArgs e)
     {
-        string previous = _s.Data.Date;
         int glasses = Glasses;
-        if (previous != _s.Data.Date) Changed?.Invoke();
+        bool turned = _told != null && _told != _s.Data.Date;
+        _told = _s.Data.Date;
+        if (turned) Changed?.Invoke();
         if (!Reminders || glasses >= Goal) return;
         var now = DateTime.Now;
         if (now.Hour < 8 || now.Hour >= 22) return;

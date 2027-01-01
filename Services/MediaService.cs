@@ -40,6 +40,13 @@ public sealed class MediaService
     public Color Accent = Colors.White;
     public bool HasSession, Playing, Shuffle, CanShuffle, CanRepeat, CanPrev = true, CanNext = true;
     public MediaPlaybackAutoRepeatMode Repeat = MediaPlaybackAutoRepeatMode.None;
+    /// <summary>O navegador toca sem falar com o Windows: a ilha sabe o que é, mas não o tempo, nem como trocar de faixa.</summary>
+    public bool HeardOnly => _heard != null;
+    /// <summary>Tocar e pausar chegam ao player; senão, o botão leva à janela dele.</summary>
+    public bool CanPause => _heard is not { } heard || _attached.All(s => BrowserSound.Same(heard, s.SourceAppUserModelId ?? ""));
+    /// <summary>O player deixa a ilha mudar o tempo (os navegadores e o Spotify deixam; transmissão ao vivo, não).</summary>
+    public bool CanSeek => _canSeek && _heard == null && _s != null;
+    bool _canSeek;
     public event Action? Changed;
 
     /// <summary>Heurística: miniatura em formato paisagem (vídeo) ou player de vídeo conhecido.</summary>
@@ -57,7 +64,7 @@ public sealed class MediaService
     public bool Watching => IsVideo || Platform != VideoPlatform.None;
 
     /// <summary>Só no ensaio: de quais programas ouvir, para o que toca no PC não entrar na conta.</summary>
-    internal Func<string, bool>? Only { get; init; }
+    internal Func<string, bool>? Only { get; set; }
 
     static Dispatcher Ui => Application.Current.Dispatcher;
 
@@ -73,6 +80,9 @@ public sealed class MediaService
         Title = title; Cover = cover;
         Changed?.Invoke();
     }
+
+    /// <summary>Relógio de ensaio, junto com a Fixture.</summary>
+    internal Func<(double, double)>? FakeTime;
 
     public MediaService() => Health.Track("media", "Mídia (SMTC)",
         enabled: () => !Suppressed && !_stopped, broken: Broken, restart: () => StartAsync());
@@ -180,14 +190,121 @@ public sealed class MediaService
                 _mgr = mgr;
             }
             Attach();
+            if (Only == null && !Settings.Ephemeral) StartListening();
         }
         catch (Exception e) { _managerFailed = true; ReportFailure(e); }
     }
+
+    // ---------------- Navegador que toca sem se anunciar ao Windows ----------------
+
+    System.Windows.Threading.DispatcherTimer? _ear;
+    BrowserSound.Heard? _heard;       // o que a ilha mostra por conta própria; null = vale o que o Windows informa
+    DateTime _heardAt;
+    bool _listening, _again;
+    static readonly TimeSpan Silence = TimeSpan.FromSeconds(6);   // uma pausa na fala não apaga a pílula
+
+    void StartListening()
+    {
+        if (_ear != null) return;
+        _ear = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        _ear.Tick += async (_, _) => await ListenAsync();
+        _ear.Start();
+    }
+
+    /// <summary>A capa vem depois, sem segurar o título na tela.</summary>
+    async Task HeardCoverAsync(BrowserSound.Heard heard)
+    {
+        try
+        {
+            var (platform, cover) = await YouTubeArt.ResolveAsync(heard.Title, _lifetime.Token);
+            if (_stopped || _heard != heard) return;
+            Platform = platform; Cover = cover;
+            RefreshAccent();
+            Emit();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception e) { Log.Write(e); }
+    }
+
+    /// <summary>Só para o diagnóstico dos testes: liga a escuta numa instância que não grava nada.</summary>
+    internal void ListenForDiagnosis() => StartListening();
+
+    bool SessionPlaying => _s != null && IsPlaying(_s);
+
+    async Task ListenAsync()
+    {
+        if (_stopped || _listening || Suppressed) return;
+        _listening = true;
+        try
+        {
+            var now = SessionPlaying ? null : await Task.Run(BrowserSound.Listen);
+            bool again = _again;
+            _again = false;
+            if (_stopped) return;
+            if (SessionPlaying) { if (_heard != null) { _heard = null; _coverKey = default; await RefreshAsync(); } return; }
+            if (now is not { } heard)
+            {
+                if (_heard != null && DateTime.UtcNow - _heardAt >= Silence) { _heard = null; _coverKey = default; _sig = null; await RefreshAsync(); }
+                return;
+            }
+            _heardAt = DateTime.UtcNow;
+            // Trocou de aba com o vídeo tocando atrás: o título já visto continua valendo.
+            if (_heard is { Named: true } kept && !heard.Named && kept.App == heard.App) return;
+            if (_heard is { } same && same.Title == heard.Title && same.App == heard.App) return;
+            // Sem título de vídeo, um bipe do navegador não vira pílula: precisa soar em duas leituras seguidas.
+            if (!heard.Named && _heard == null && !again) { _again = true; return; }
+            InvalidateRefresh();
+            _heard = heard;
+            Title = heard.Title; Artist = Album = ""; App = heard.App; AppId = heard.AppId;
+            Platform = VideoPlatform.None; Cover = null; _coverKey = default; _dom = null;
+            HasSession = Playing = true;
+            Shuffle = CanShuffle = CanRepeat = CanPrev = CanNext = false;
+            RefreshAccent();
+            Emit();
+            if (heard.Named) _ = HeardCoverAsync(heard);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception e) { Log.Write(e); }
+        finally { _listening = false; }
+    }
+
+    /// <summary>
+    /// Sem sessão, o comando é a tecla de tocar/pausar do teclado: é ela que faz o navegador se anunciar, e daí em diante os
+    /// botões falam direto com ele. Se o som continuar, a pessoa é levada à janela que está tocando.
+    /// </summary>
+    async Task PlayPauseHeardAsync(BrowserSound.Heard heard)
+    {
+        // Com outro player aberto (um Spotify pausado, por exemplo), o Windows entregaria a tecla a ele, e uma música começaria.
+        // Uma sessão parada do próprio navegador não atrapalha.
+        bool key = CanPause;
+        if (key)
+        {
+            keybd_event(0xB3, 0, 1, IntPtr.Zero);      // VK_MEDIA_PLAY_PAUSE
+            keybd_event(0xB3, 0, 3, IntPtr.Zero);
+        }
+        try
+        {
+            if (key) await Task.Delay(1500, _lifetime.Token);
+            if (_stopped || _heard != heard || SessionPlaying || heard.Window == IntPtr.Zero) return;
+            if (await Task.Run(BrowserSound.Listen) == null) return;
+            if (IsIconic(heard.Window)) ShowWindow(heard.Window, 9);      // SW_RESTORE
+            SetForegroundWindow(heard.Window);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception e) { Log.Write(e); }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, IntPtr extra);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
 
     public void Stop()
     {
         if (!_started || _stopped) return;
         _stopped = true;
+        _ear?.Stop();
+        _heard = null;
         Settings.Changed -= OnSettings;
         try { _lifetime.Cancel(); } catch (Exception e) { Log.Write(e); }
         InvalidateRefresh();
@@ -286,7 +403,7 @@ public sealed class MediaService
     DateTime _coverTryAt;   // quando a capa pode ser pedida de novo (ela pode chegar depois da sessão)
     int _coverTries;        // tentativas seguidas sem capa: o espaçamento dobra (2, 4, 8, 16 e 30 s)
     Color? _dom;                                   // cor dominante da capa carregada (calculada uma vez por capa)
-    (string, string, string, string, bool, bool, MediaPlaybackAutoRepeatMode, bool, bool, bool, bool, BitmapImage?, Color, bool, VideoPlatform)? _sig;
+    (string, string, string, string, bool, bool, MediaPlaybackAutoRepeatMode, bool, bool, bool, bool, BitmapImage?, Color, bool, VideoPlatform, bool)? _sig;
 
     void Debounce()
     {
@@ -343,11 +460,16 @@ public sealed class MediaService
     /// <summary>Play/pause, seek e shuffle: só o estado de reprodução mudou, a capa e as propriedades não.</summary>
     void RefreshPlayback()
     {
-        if (_s == null) { _ = RefreshAsync(); return; }
+        if (_heard != null && !SessionPlaying) return;
+        if (_s == null || _heard != null) { _ = RefreshAsync(); return; }
         try { ReadPlayback(_s); _playbackFailed = false; MarkOk(); }
         catch (Exception e) { _playbackFailed = true; ReportFailure(e); _sig = null; }
         Emit();
     }
+
+    double _rate = 1;       // vídeo em 1,5x ou 2x: a posição anda nesse passo
+    /// <summary>A velocidade em que a posição de <see cref="Timeline"/> anda.</summary>
+    internal double Rate => FakeTime != null || _heard != null ? 1 : _rate;
 
     void ReadPlayback(GlobalSystemMediaTransportControlsSession s)
     {
@@ -355,26 +477,41 @@ public sealed class MediaService
         Playing = info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
         Shuffle = info.IsShuffleActive ?? false;
         Repeat = info.AutoRepeatMode ?? MediaPlaybackAutoRepeatMode.None;
+        _rate = info.PlaybackRate is { } rate && rate > 0 && double.IsFinite(rate) ? rate : 1;
         var c = info.Controls;
         CanShuffle = c.IsShuffleEnabled; CanRepeat = c.IsRepeatEnabled;
-        CanPrev = c.IsPreviousEnabled; CanNext = c.IsNextEnabled;
+        CanPrev = c.IsPreviousEnabled; CanNext = c.IsNextEnabled; _canSeek = c.IsPlaybackPositionEnabled;
         _playing[s] = Playing;
     }
 
     /// <summary>Evento repetido sem nada novo (comum em navegadores) não acorda a interface à toa.</summary>
     void Emit()
     {
-        var sig = (Title, Artist, Album, App, Playing, Shuffle, Repeat, CanShuffle, CanRepeat, CanPrev, CanNext, Cover, Accent, HasSession, Platform);
+        var sig = (Title, Artist, Album, App, Playing, Shuffle, Repeat, CanShuffle, CanRepeat, CanPrev, CanNext, Cover, Accent, HasSession, Platform, _canSeek);
         if (_sig is { } prev && prev == sig) return;
         _sig = sig;
         Changed?.Invoke();
     }
+
+    /// <summary>Quanto a faixa nova espera pela capa do navegador; depois disso o título aparece e a capa entra quando chegar.</summary>
+    static readonly TimeSpan CoverGrace = TimeSpan.FromSeconds(1.5);
+    /// <summary>Nos testes: um navegador e uma busca de capa de mentira.</summary>
+    internal Func<string?, CancellationToken, Task<(VideoPlatform Platform, BitmapImage? Cover)>>? FakeArt;
+    bool FromBrowser(string? app) => FakeArt != null || !Settings.Ephemeral && YouTubeArt.IsBrowser(app);
+
+    static BitmapImage? Better(BitmapImage? cover, BitmapImage? video) =>
+        video != null && (cover == null || cover.PixelWidth <= cover.PixelHeight || video.PixelWidth > cover.PixelWidth) ? video : cover;
 
     async Task RefreshAsync()
     {
         if (_stopped) return;
         int gen = InvalidateRefresh();
         var s = _s;
+        if (_heard != null)
+        {
+            if (!SessionPlaying) return;      // o que está soando vale mais que uma sessão parada
+            _heard = null; _coverKey = default;
+        }
         HasSession = s != null;
         if (s == null)
         {
@@ -402,6 +539,7 @@ public sealed class MediaService
             var platform = _coverKey == key ? Platform : VideoPlatform.None;
             var appId = s.SourceAppUserModelId ?? "";
             bool reload = cover == null;
+            Task<(VideoPlatform Platform, BitmapImage? Cover)>? late = null;
             if (reload)
             {
                 cover = await LoadAsync(p.Thumbnail, cancellation.Token);
@@ -411,19 +549,23 @@ public sealed class MediaService
                 // Video, Crunchyroll...): o YouTube recebe a arte HD de i.ytimg.com; as demais plataformas buscam
                 // a imagem oficial da própria página e, sem ela, o ícone da plataforma fica de fallback. Nunca
                 // buscamos um vídeo homônimo no YouTube para outra plataforma.
-                if (!Settings.Ephemeral && YouTubeArt.IsBrowser(s.SourceAppUserModelId))
+                if (FromBrowser(s.SourceAppUserModelId))
                 {
-                    var (plat, video) = await YouTubeArt.ResolveAsync(p.Title, cancellation.Token);
-                    platform = plat;
-                    if (video != null && (cover == null || cover.PixelWidth <= cover.PixelHeight || video.PixelWidth > cover.PixelWidth))
-                        cover = video;
+                    var art = (FakeArt ?? YouTubeArt.ResolveAsync)(p.Title, cancellation.Token);
+                    if (await Task.WhenAny(art, Task.Delay(CoverGrace, cancellation.Token)) == art)
+                    {
+                        var (found, video) = await art;
+                        (platform, cover) = (found, Better(cover, video));
+                    }
+                    else late = art;
                 }
                 else if (!YouTubeArt.IsBrowser(s.SourceAppUserModelId))
                     platform = YouTubeArt.PlatformFromApp(appId);
             }
             if (gen != _gen) return;        // pedido mais novo já partiu: não mistura capa nova com título velho
             cancellation.Token.ThrowIfCancellationRequested();
-            if (reload) { _coverKey = key; _dom = null; }
+            // Com a capa do navegador a caminho, a faixa ainda não está completa: outro aviso dele agora tem de pedir tudo de novo.
+            if (reload) { _coverKey = late == null ? key : default; _dom = null; }
             if (cover != null) { _coverTries = 0; _coverTryAt = default; }   // chegou: zera o espaçamento da próxima espera
             Title = p.Title ?? ""; Artist = p.Artist ?? ""; Album = p.AlbumTitle ?? "";
             App = Friendly(s.SourceAppUserModelId);
@@ -435,6 +577,21 @@ public sealed class MediaService
             _refreshFailed = _playbackFailed = false;
             _waits = 0;
             MarkOk();
+            if (late != null)
+            {
+                _refreshSince = null;       // a faixa já está na tela: uma capa que demora não é o serviço parado
+                Emit();
+                try
+                {
+                    var (found, video) = await late;
+                    if (_stopped || gen != _gen) return;
+                    (Platform, Cover) = (found, Better(cover, video));
+                    _dom = null;
+                    RefreshAccent();
+                }
+                catch (OperationCanceledException) { if (_stopped || gen != _gen) return; }
+                _coverKey = key;
+            }
         }
         catch (Exception e) when (NotReady(e)) { if (_stopped || gen != _gen) return; AwaitTrack(s, gen); }
         catch (Exception e) { if (_stopped || gen != _gen) return; _refreshFailed = true; ReportFailure(e); _sig = null; }   // o Changed abaixo repinta o estado atual
@@ -464,6 +621,7 @@ public sealed class MediaService
         return n.Contains('.') ? n[(n.LastIndexOf('.') + 1)..] : n;
     }
 
+    const ulong MaxCover = 32 << 20;
     static async Task<BitmapImage?> LoadAsync(IRandomAccessStreamReference? r, CancellationToken token)
     {
         if (r == null) return null;
@@ -471,6 +629,7 @@ public sealed class MediaService
         {
             using var rs = await r.OpenReadAsync().AsTask(token);
             using var st = rs.AsStreamForRead();
+            if (rs.Size > MaxCover) return null;      // quem entrega a capa é o player, ou o site aberto nele
             using var ms = new MemoryStream();   // OnLoad já decodificou: o buffer pode ser liberado ao sair
             await st.CopyToAsync(ms, token);
             ms.Position = 0;
@@ -482,26 +641,7 @@ public sealed class MediaService
 
     internal static BitmapImage? Decode(Stream ms)
     {
-        try
-        {
-            // Inspeciona apenas o cabeçalho e evita ampliar miniaturas pequenas na decodificação.
-            const int maxEdge = 1280;
-            var frame = BitmapFrame.Create(ms, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
-            int width = frame.PixelWidth, height = frame.PixelHeight;
-            ms.Position = 0;
-            var b = new BitmapImage();
-            b.BeginInit();
-            b.CacheOption = BitmapCacheOption.OnLoad;
-            if (Math.Max(width, height) > maxEdge)
-            {
-                if (width >= height) b.DecodePixelWidth = maxEdge;
-                else b.DecodePixelHeight = maxEdge;
-            }
-            b.StreamSource = ms;
-            b.EndInit();
-            b.Freeze();
-            return b;
-        }
+        try { return SafeImage.Open(ms, 1280); }
         catch { return null; }
     }
 
@@ -514,7 +654,7 @@ public sealed class MediaService
     /// </summary>
     public void PollCover()
     {
-        if (_stopped || _refreshCancellation != null || _s == null || Cover != null || DateTime.Now < _coverTryAt) return;
+        if (_stopped || _heard != null || _refreshCancellation != null || _s == null || Cover != null || DateTime.Now < _coverTryAt) return;
         _coverTryAt = DateTime.Now.AddSeconds(Math.Min(30, 2 << Math.Min(_coverTries++, 4)));
         _ = RefreshAsync();
     }
@@ -525,12 +665,49 @@ public sealed class MediaService
     /// </summary>
     public (double pos, double dur) Timeline()
     {
-        var (pos, dur, session) = ReadTimeline(_s, Playing);
-        return session ? (pos, dur) : (0, 0);
+        if (FakeTime != null) return FakeTime();
+        if (_heard != null) return (0, 0);
+        var (pos, dur, session) = ReadTimeline(_s, Playing, _rate);
+        if (!session) return (0, 0);
+        // O player leva um instante para contar que mudou: até lá vale o pedido, senão a barra voltaria e iria de novo.
+        if (_sought is { } to)
+        {
+            double age = (DateTime.UtcNow - to.At).TotalSeconds, want = Math.Min(dur, to.Pos + (Playing ? age * _rate : 0));
+            if (age < SeekWait && ReferenceEquals(to.Session, _s) && to.Title == Title && Math.Abs(pos - want) > 1.5) return (want, dur);
+            _sought = null;
+        }
+        return (pos, dur);
+    }
+
+    const double SeekWait = 3;
+    (GlobalSystemMediaTransportControlsSession Session, string Title, double Pos, DateTime At)? _sought;
+
+    /// <summary>Leva a faixa a um ponto, em segundos desde o começo.</summary>
+    public void Seek(double seconds)
+    {
+        var (_, dur) = Timeline();
+        if (!CanSeek || _s is not { } s || dur <= 0 || !double.IsFinite(seconds)) return;
+        seconds = Math.Clamp(seconds, 0, dur);
+        var mine = _sought = (s, Title, seconds, DateTime.UtcNow);
+        bool paused = !Playing;
+        int asked = _playAsks;
+        _ = ExecuteAsync("mudar o tempo", async (x, stop) =>
+        {
+            bool done = false;
+            try { done = await x.TryChangePlaybackPositionAsync((x.GetTimelineProperties().StartTime + TimeSpan.FromSeconds(seconds)).Ticks).AsTask(stop); }
+            finally { if (!done && _sought == mine) _sought = null; }       // recusou: a barra volta ao tempo real
+            // Há navegador que sai tocando ao mudar o tempo de um vídeo pausado. O que estava pausado continua assim, a não ser que a pessoa aperte tocar.
+            for (int i = 0; done && paused && i < 20 && asked == _playAsks && ReferenceEquals(x, _s); i++)
+            {
+                if (IsPlaying(x)) { await x.TryPauseAsync().AsTask(stop); break; }
+                await Task.Delay(100, stop);
+            }
+            return done;
+        });
     }
 
     /// <summary>Lê a linha do tempo de uma sessão. session=false quando a sessão não respondeu.</summary>
-    internal static (double pos, double dur, bool session) ReadTimeline(GlobalSystemMediaTransportControlsSession? s, bool playing)
+    internal static (double pos, double dur, bool session) ReadTimeline(GlobalSystemMediaTransportControlsSession? s, bool playing, double rate = 1)
     {
         if (s == null) return (0, 0, false);
         try
@@ -539,7 +716,7 @@ public sealed class MediaService
             double dur = (t.EndTime - t.StartTime).TotalSeconds;
             var at = t.Position;
             // O player publica a posição de vez em quando: com o som tocando, o tempo anda entre um aviso e outro.
-            if (playing) at += DateTimeOffset.Now - t.LastUpdatedTime;
+            if (playing) at += Since(t.LastUpdatedTime, DateTimeOffset.Now) * rate;
             double pos = Math.Max(0, (at - t.StartTime).TotalSeconds);
             if (dur <= 0) return (pos, 0, true);
             return (Math.Clamp(pos, 0, dur), dur, true);
@@ -547,7 +724,16 @@ public sealed class MediaService
         catch { return (0, 0, false); }
     }
 
-    public void PlayPause() => _ = ExecuteAsync("reproduzir/pausar", s => s.TryTogglePlayPauseAsync());
+    /// <summary>Tempo desde o último aviso do player. Um que nunca avisou vem com a data zerada: aí não há o que somar.</summary>
+    internal static TimeSpan Since(DateTimeOffset told, DateTimeOffset now) => told.Year < 2000 || now < told ? TimeSpan.Zero : now - told;
+
+    int _playAsks;
+    public void PlayPause()
+    {
+        _playAsks++;
+        if (_heard is { } heard) _ = PlayPauseHeardAsync(heard);
+        else _ = ExecuteAsync("reproduzir/pausar", s => s.TryTogglePlayPauseAsync());
+    }
     public void Next() => _ = ExecuteAsync("próxima faixa", s => s.TrySkipNextAsync());
     public void Prev() => _ = ExecuteAsync("faixa anterior", s => s.TrySkipPreviousAsync());
     public void ToggleShuffle() => _ = ExecuteAsync("modo aleatório", s => s.TryChangeShuffleActiveAsync(!Shuffle));
@@ -563,7 +749,10 @@ public sealed class MediaService
         _ = ExecuteAsync("repetição", s => s.TryChangeAutoRepeatModeAsync(next));
     }
 
-    async Task ExecuteAsync(string description, Func<GlobalSystemMediaTransportControlsSession, Windows.Foundation.IAsyncOperation<bool>> command)
+    Task ExecuteAsync(string description, Func<GlobalSystemMediaTransportControlsSession, Windows.Foundation.IAsyncOperation<bool>> command) =>
+        ExecuteAsync(description, (s, stop) => command(s).AsTask(stop));
+
+    async Task ExecuteAsync(string description, Func<GlobalSystemMediaTransportControlsSession, CancellationToken, Task<bool>> command)
     {
         var session = _s;
         if (_stopped || session == null) return;
@@ -571,7 +760,7 @@ public sealed class MediaService
         {
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
             cancellation.CancelAfter(Health.RestartTimeout);
-            if (await command(session).AsTask(cancellation.Token) || _stopped || !ReferenceEquals(session, _s)) return;
+            if (await command(session, cancellation.Token) || _stopped || !ReferenceEquals(session, _s)) return;
             // Uma recusa do player (por exemplo, próxima faixa indisponível) não derruba o SMTC.
             string message = "O player recusou o comando de " + description + ".";
             Health.Fail("media", message);

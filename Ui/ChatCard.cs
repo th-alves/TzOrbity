@@ -3,7 +3,7 @@ using System.Windows.Automation;
 namespace TzOrbity;
 
 /// <summary>Em que ponto está a resposta de uma mensagem.</summary>
-internal enum ReplyStage { Ask, Write, Sending, Sent, Choose, Failed }
+internal enum ReplyStage { Ask, Write, Sending, Sent, Choose, Failed, Confirm }
 
 /// <summary>
 /// Uma mensagem do WhatsApp como um pedaço da conversa: o balão cinza de quem escreveu e, embaixo, a resposta. As peças verdes
@@ -13,7 +13,7 @@ internal enum ReplyStage { Ask, Write, Sending, Sent, Choose, Failed }
 /// </summary>
 internal sealed class ChatCard : Panel, IFrameSink
 {
-    internal const double Row = 36, Side = 18, Face = 38, Gap = 8, NoWide = 72, YesWide = 138, MostField = 104;
+    internal const double Row = 36, Side = 18, Face = 38, Gap = 8, NoWide = 72, YesWide = 138, MostField = 104, MostLetter = 190;
     const double Top = 15, NameHigh = 17, Under = 12, Foot = 16, Talk = Side + Face + 8, Curve = 18, Point0 = 5, Pad = 14;
     /// <summary>Duração da entrada, contada da batida da gota no retrato (s).</summary>
     internal const double EnterTime = 1.3;
@@ -24,7 +24,7 @@ internal sealed class ChatCard : Panel, IFrameSink
     static readonly Brush TheirBrush = Fixed(new SolidColorBrush(Theirs)), Soft = Fixed(new SolidColorBrush(Color.FromRgb(0x7F, 0xE0, 0xA5)));
     static T Fixed<T>(T f) where T : Freezable { f.Freeze(); return f; }
 
-    readonly TextBlock _name = K.T("", 13, K.Fg, true), _text = K.T("", 13), _no = K.T("Não", 13, K.Fg, true), _yes = K.T("Sim, responder", 13, K.Ink, true), _note = K.T("", 12, K.Dim), _ruler = K.T("", 13);
+    readonly TextBlock _name = K.T("", 13, K.Fg, true), _text = K.T("", 13), _no = K.T("Ignorar", 13, K.Fg, true), _yes = K.T("Responder", 13, K.Ink, true), _note = K.T("", 12, K.Dim), _ruler = K.T("", 13);
     readonly Grid _face = new() { Width = Face, Height = Face, IsHitTestVisible = false, RenderTransformOrigin = new Point(.5, .5) };
     readonly Border _photo = new() { CornerRadius = new CornerRadius(Face / 2) };
     Task<ImageSource?>? _coming;        // a foto que se espera agora: a de um aviso anterior não entra
@@ -44,10 +44,40 @@ internal sealed class ChatCard : Panel, IFrameSink
     /// <summary>Altura que o cartão pede.</summary>
     public double Wanted { get; private set; } = 140;
     /// <summary>Centro do retrato: é onde a gota do aviso bate.</summary>
-    public Point Portrait => new(Side + Face / 2, Top + NameHigh + 5 + _bubble.Height - Face / 2);
+    public Point Portrait => new(Side + Face / 2, Letters ? Top + Face / 2 : Top + NameHigh + 5 + _bubble.Height - Face / 2);
 
     public event Action? Yes, No, Submit, OpenApp, Resized;
     public event Action<string>? Picked;
+    /// <summary>A mensagem que o Orb escreveu: enviar, corrigir ou desistir.</summary>
+    public event Action? Approved, Amended, Dropped;
+    OrbLetter? _letter;
+    bool Letters => _letter != null;
+    /// <summary>As linhas que um texto ocupa no balão, por alto: se não couber, ele é lido na página do Orb.</summary>
+    internal static bool Fits(string text) => text.Split('\n').Sum(line => 1 + line.Length / 38) <= 9;
+
+    /// <summary>A mensagem pedida ao Orb: para quem, o texto no seu balão e a pergunta. O mesmo cartão segue até "Enviada".</summary>
+    public void Show(OrbLetter letter, bool live)
+    {
+        if (_letter == letter) return;
+        bool same = _letter is { } was && was.Who == letter.Who && was.Text == letter.Text;
+        if (!same) { Say(new InboxItem { Title = letter.Who, Text = "Mensagem para" }); Box.Text = letter.Text; }
+        _letter = letter;
+        _text.Foreground = K.Dim;
+        Box.Tag = "";
+        Show(letter.Stage, letter.Note, live);
+        if (letter.Stage != ReplyStage.Confirm) return;
+        _note.Text = "";
+        _note.Inlines.Add(new System.Windows.Documents.Run("Posso enviar?") { FontSize = 14.4, FontWeight = FontWeights.SemiBold });
+        _note.Inlines.Add(new System.Windows.Documents.LineBreak());
+        _note.Inlines.Add(new System.Windows.Documents.Run(letter.Note) { Foreground = K.Dim });
+        void Add(Button b) { b.Margin = new Thickness(_picks.Children.Count > 0 ? 8 : 0, 0, 0, 0); _picks.Children.Add(b); }
+        Add(FK.GhostPill("Cancelar", null, () => Dropped?.Invoke(), Row, Row / 2));
+        Add(FK.GhostPill("Corrigir", null, () => Amended?.Invoke(), Row, Row / 2));
+        Add(AyaKit.Pill("Enviar", () => Approved?.Invoke(), K.Ink, GreenBrush, Row, 13, 26));
+        _picks.Visibility = Visibility.Visible;
+        InvalidateMeasure();
+    }
+    static readonly Brush GreenBrush = Fixed(new SolidColorBrush(Green));
 
     ReplyStage _before;                 // de onde a mudança em curso saiu
     double _t = 99, _enter = EnterTime, _sweep;
@@ -72,8 +102,8 @@ internal sealed class ChatCard : Panel, IFrameSink
             b.Click += (_, _) => click();
             return b;
         }
-        _left = Ghost("Não", () => { if (Stage == ReplyStage.Ask) No?.Invoke(); });
-        _right = Ghost("Sim, responder", () => { if (Stage == ReplyStage.Ask) Yes?.Invoke(); else if (Stage is ReplyStage.Write or ReplyStage.Failed) Submit?.Invoke(); });
+        _left = Ghost("Ignorar", () => { if (Stage == ReplyStage.Ask) No?.Invoke(); });
+        _right = Ghost("Responder", () => { if (Stage == ReplyStage.Ask) Yes?.Invoke(); else if (Stage is ReplyStage.Write or ReplyStage.Failed) Submit?.Invoke(); });
         _app = FK.GhostPill("Abrir o WhatsApp", null, () => OpenApp?.Invoke(), Row, Row / 2);
         foreach (var b in new[] { _left, _right })
         {
@@ -145,6 +175,8 @@ internal sealed class ChatCard : Panel, IFrameSink
     {
         var last = _shown;
         _shown = null;
+        _letter = null;
+        _text.Foreground = K.Fg;
         _name.Text = it.Title;
         _text.Text = it.Text.Length > 0 ? it.Text : "Nova mensagem";
         int pick = it.Title.Aggregate(0, (sum, c) => (sum * 31 + c) & 0xFFFFFF) % Faces.Length;
@@ -226,7 +258,7 @@ internal sealed class ChatCard : Panel, IFrameSink
         _left.Visibility = stage == ReplyStage.Ask ? Visibility.Visible : Visibility.Collapsed;
         _right.Visibility = stage is ReplyStage.Ask or ReplyStage.Write || stage == ReplyStage.Failed && !app ? Visibility.Visible : Visibility.Collapsed;
         _right.ToolTip = stage switch { ReplyStage.Write => "Enviar", ReplyStage.Failed => "Tentar de novo", _ => null };
-        AutomationProperties.SetName(_right, stage switch { ReplyStage.Ask => "Sim, responder", ReplyStage.Failed => "Tentar de novo", _ => "Enviar" });
+        AutomationProperties.SetName(_right, stage switch { ReplyStage.Ask => "Responder", ReplyStage.Failed => "Tentar de novo", _ => "Enviar" });
         _squeeze = _near = 0; _held = null;
         // Só há caminho desenhado entre estes pontos; o resto troca na hora.
         bool path = (_before, stage) is (ReplyStage.Ask, ReplyStage.Write) or (ReplyStage.Write, ReplyStage.Sending) or (ReplyStage.Failed, ReplyStage.Sending) or (ReplyStage.Failed, ReplyStage.Write)
@@ -288,7 +320,7 @@ internal sealed class ChatCard : Panel, IFrameSink
     static double Ramp(double t, double from, double to) => Math.Clamp((t - from) / (to - from), 0, 1);
     static double Mix(double a, double b, double t) => a + (b - a) * t;
     static Color Blend(Color a, Color b, double t) => FK.Lerp(a, b, Math.Clamp(t, 0, 1));
-    double Line => Top + NameHigh + 5 + _bubble.Height + Under;       // topo da fileira da resposta
+    double Line => Letters ? Top + Face + Under : Top + NameHigh + 5 + _bubble.Height + Under;       // topo da fileira da resposta
 
     void Pose()
     {
@@ -305,7 +337,8 @@ internal sealed class ChatCard : Panel, IFrameSink
         double bw = Mix(54, _bubble.Width, grown), bh = Mix(34, _bubble.Height, Math.Min(1, grown));
         _said = new Rect(Talk, bottom - bh * born, Math.Max(0, bw * born), Math.Max(0, bh * born));
         _textShown = Ramp(e, DotsUntil + .06, DotsUntil + .24);
-        if (e < DotsUntil + .06) _dots = e;
+        if (Letters) { _said = default; _textShown = _name.Opacity; }
+        else if (e < DotsUntil + .06) _dots = e;
 
         switch (Stage)
         {
@@ -397,7 +430,7 @@ internal sealed class ChatCard : Panel, IFrameSink
                     _flash = .3 * beat; _a.Y -= 4 * beat * Math.Sin(16 * t);
                     _check = t < Longest ? Goo.Ease(Ramp(t, .1, .34)) : 1; noteShown = Ramp(t, .2, .38);
                 }
-                else if (Stage == ReplyStage.Choose) { noteShown = Ramp(t, .02, .2); picks = Ramp(t, .1, .3); }
+                else if (Stage is ReplyStage.Choose or ReplyStage.Confirm) { noteShown = Ramp(t, .02, .2); picks = Ramp(t, .1, .3); }
                 else if (_appOnly && t < Longest) { shake = 7 * Math.Exp(-7 * t) * Math.Sin(36 * t); noteShown = picks = Ramp(t, .1, .3); _ca = _cb = Blend(Mine, Bad, Ramp(t, 0, .18)); }
                 else if (Stage == ReplyStage.Sending) noteShown = 0;
                 break;
@@ -419,7 +452,6 @@ internal sealed class ChatCard : Panel, IFrameSink
 
     // ---------------- Medidas ----------------
 
-    double MostMine => ActualOr(Width) - Side - Talk + Face + 4 - Row - Gap;
     static double ActualOr(double w) => double.IsFinite(w) ? w : 398;
 
     protected override Size MeasureOverride(Size room)
@@ -439,8 +471,9 @@ internal sealed class ChatCard : Panel, IFrameSink
         _ruler.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double needs = _ruler.DesiredSize.Width + 2 * Pad + 6;
         _mineWide = Math.Ceiling(Math.Clamp(needs, 60, field));
-        Box.Measure(new Size(_mineWide, MostField));
-        _mineHigh = Math.Clamp(Math.Ceiling(Box.DesiredSize.Height), Row, MostField);
+        double tallest = Letters ? MostLetter : MostField;
+        Box.Measure(new Size(_mineWide, tallest));
+        _mineHigh = Math.Clamp(Math.Ceiling(Box.DesiredSize.Height), Row, tallest);
 
         foreach (UIElement one in new UIElement[] { _face, _no, _yes, _plane, _again, _left, _right, _picks, _app }) one.Measure(new Size(w, 200));
         _spy.Measure(new Size(w, 200));
@@ -450,6 +483,7 @@ internal sealed class ChatCard : Panel, IFrameSink
             ReplyStage.Ask => Row,
             ReplyStage.Sent => _mineHigh + 6 + note,
             ReplyStage.Choose => _mineHigh + 12 + note + 8 + 32,
+            ReplyStage.Confirm => _mineHigh + 14 + note + 12 + Row,
             ReplyStage.Failed => _mineHigh + 8 + note + (_appOnly ? 10 + Row : 0),
             _ => _mineHigh
         };
@@ -464,10 +498,16 @@ internal sealed class ChatCard : Panel, IFrameSink
         Pose();
         void Middle(UIElement el, Rect at) { var d = el.DesiredSize; el.Arrange(new Rect(at.Left + (at.Width - d.Width) / 2, at.Top + (at.Height - d.Height) / 2, d.Width, d.Height)); }
         _spy.Arrange(new Rect(size));
-        _name.Arrange(new Rect(Talk + 1, Top, Math.Max(0, w - Talk - Side), NameHigh));
-        double top = Top + NameHigh + 5;
-        _text.Arrange(new Rect(Talk + Pad, top + 10, Math.Max(0, _bubble.Width - 2 * Pad), Math.Max(0, _bubble.Height - 20)));
-        _face.Arrange(new Rect(Side, top + _bubble.Height - Face, Face, Face));
+        double top = Top + NameHigh + 5, aside = Math.Max(0, w - Talk - Side - 4);
+        if (Letters)
+        {
+            // "Mensagem para" em cima do nome, ao lado do retrato: ainda não há balão de ninguém.
+            _text.Arrange(new Rect(Talk + 4, Top, aside, 18));
+            _name.Arrange(new Rect(Talk + 4, Top + 18, aside, NameHigh + 3));
+        }
+        else _name.Arrange(new Rect(Talk + 1, Top, Math.Max(0, w - Talk - Side), NameHigh));
+        if (!Letters) _text.Arrange(new Rect(Talk + Pad, top + 10, Math.Max(0, _bubble.Width - 2 * Pad), Math.Max(0, _bubble.Height - 20)));
+        _face.Arrange(new Rect(Side, Letters ? Top : top + _bubble.Height - Face, Face, Face));
         double yes = w - Side - YesWide;
         var no = new Rect(yes - Gap - NoWide, Line, NoWide, Row);
         Middle(_no, no); Middle(_yes, new Rect(yes, Line, YesWide, Row));
@@ -479,10 +519,17 @@ internal sealed class ChatCard : Panel, IFrameSink
         double shift = Stage == ReplyStage.Write && _t < Longest ? _a.Right - _mineWide : _a.Left;
         Box.Arrange(new Rect(shift, _a.Bottom - _mineHigh, _mineWide, _mineHigh));
         double under = Line + _mineHigh, note = _note.DesiredSize.Height;
-        double nw = Math.Min(_note.DesiredSize.Width, w - 2 * Side);
-        _note.Arrange(new Rect(w - Side - nw, under + (Stage switch { ReplyStage.Sent => 6, ReplyStage.Choose => 12, _ => 8 }), nw, note));
-        double pw = _picks.DesiredSize.Width;
-        _picks.Arrange(new Rect(w - Side - pw, under + 12 + note + 8, pw, 32));
+        double nw = Math.Min(_note.DesiredSize.Width, w - 2 * Side), pw = _picks.DesiredSize.Width;
+        if (Stage == ReplyStage.Confirm)
+        {
+            _note.Arrange(new Rect(Side, under + 14, w - 2 * Side, note));
+            _picks.Arrange(new Rect(w - Side - pw, under + 14 + note + 12, pw, Row));
+        }
+        else
+        {
+            _note.Arrange(new Rect(w - Side - nw, under + (Stage switch { ReplyStage.Sent => 6, ReplyStage.Choose => 12, _ => 8 }), nw, note));
+            _picks.Arrange(new Rect(w - Side - pw, under + 12 + note + 8, pw, 32));
+        }
         double aw = _app.DesiredSize.Width;
         _app.Arrange(new Rect(w - Side - aw, under + 8 + note + 10, aw, Row));
         return size;

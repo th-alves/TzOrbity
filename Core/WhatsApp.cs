@@ -136,9 +136,9 @@ public static class WhatsApp
     static string Unaccented(string text)
     {
         var sb = new StringBuilder(text.Length);
-        foreach (char c in text.Normalize(NormalizationForm.FormD))
+        foreach (char c in text.NormalizeAny(NormalizationForm.FormD))
             if (CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark) sb.Append(c);
-        return sb.ToString().Normalize(NormalizationForm.FormC);
+        return sb.ToString().NormalizeAny(NormalizationForm.FormC);
     }
 
     /// <summary>"Nome|número" por linha, para os ajustes.</summary>
@@ -175,15 +175,16 @@ public static class WhatsApp
         Settings.Ephemeral ? Task.FromResult(new WhatsAppFound(WhatsAppPick.Unseen, Array.Empty<string>())) : WhatsAppSearch.RunAsync(find, exact, text, open, token);
 
     /// <summary>Abre a conversa pelo número e envia; o runner troca por um de mentira, e nas ferramentas só o link é aberto.</summary>
-    internal static Func<string, Action, CancellationToken, Task<bool>> ToNumber = (text, open, token) =>
+    internal static Func<string, Action, CancellationToken, Task<WhatsAppPick>> ToNumber = (text, open, token) =>
     {
         if (!Settings.Ephemeral) return WhatsAppSearch.ToNumberAsync(text, open, token);
         open();
-        return Task.FromResult(false);
+        return Task.FromResult(WhatsAppPick.Opened);
     };
 
     /// <summary>O número de quem só tem um contato possível guardado, ou o próprio nome quando ele é um número (quem não está na agenda).</summary>
-    static string? NumberOf(string who) => Find(Svc.Contacts.Items, who) is [var saved] ? Phone(saved.Phone) : Phone(who);
+    /// <param name="exact">O WhatsApp achou mais de um: "Daniel" só vale pelo número de quem está guardado como "Daniel", e não "Daniel Souza".</param>
+    static string? NumberOf(string who, bool exact) => Find(Svc.Contacts.Items, who) is [var saved] ? !exact || OrbGrammar.Plain(saved.Name) == OrbGrammar.Plain(Clean(who)) ? Phone(saved.Phone) : null : Phone(who);
 
     /// <summary>
     /// Todos os resultados se escrevem como o nome dito? Com um Tiago e um Thiago, o número guardado de um deles não diz qual a
@@ -210,14 +211,16 @@ public static class WhatsApp
             var found = await Search(who, exact ?? (known ? WhatsAppSearch.Known : null), text, () => Launch(link), token);
             string name = Short(found.Name.Length > 0 ? found.Name : who, 40);
             if (found.Pick == WhatsAppPick.Sent && exact == null) Svc.Contacts.Remember(who);
-            if (exact == null && (found.Pick == WhatsAppPick.None || found.Pick == WhatsAppPick.Several && Spelled(found.Rows, who)) && NumberOf(who) is { } phone && Link(phone, text) is { } chat)
+            if (exact == null && (found.Pick == WhatsAppPick.None || found.Pick == WhatsAppPick.Several && Spelled(found.Rows, who)) && NumberOf(who, found.Pick == WhatsAppPick.Several) is { } phone && Link(phone, text) is { } chat)
             {
                 // O número é de quem a pessoa disse: não há dúvida de quem recebe.
-                if (await ToNumber(text, () => Launch(chat), token))
+                var pick = await ToNumber(text, () => Launch(chat), token);
+                if (pick == WhatsAppPick.Sent)
                 {
                     if (Phone(who) == null) Svc.Contacts.Remember(who);
                     return (none with { Pick = WhatsAppPick.Sent, Name = who }, "Mensagem enviada para " + Short(who, 40), $"Enviei \"{Short(text, 120)}\" para {Short(who, 40)}.");
                 }
+                if (pick == WhatsAppPick.Unsure) return (none with { Pick = pick, Name = who }, Doubt, Check(Short(who, 40)));
                 return (none with { Pick = WhatsAppPick.Opened }, $"Conversa com {who} aberta", "O texto está pronto: falta você apertar Enviar.");
             }
             return found.Pick switch
@@ -227,7 +230,7 @@ public static class WhatsApp
                 WhatsAppPick.None => (found, $"Não achei {who} no WhatsApp", "Escreva o nome como está lá."),
                 WhatsAppPick.Cancelled => (found, "Envio cancelado", "Nada foi enviado."),
                 WhatsAppPick.Opened => (found, $"Conversa com {name} aberta", "O texto está pronto: falta você apertar Enviar."),
-                WhatsAppPick.Unsure => (found, "A mensagem pode não ter ido", $"Confira a conversa com {name}: o texto pode ter ficado no campo."),
+                WhatsAppPick.Unsure => (found, Doubt, Check(name)),
                 _ => (found, "Não consegui enviar", "O WhatsApp não mostrou a tela de envio. Nada foi enviado.")
             };
         }
@@ -239,6 +242,9 @@ public static class WhatsApp
             return (none, "Não foi possível abrir o WhatsApp", "Nada foi enviado.");
         }
     }
+
+    const string Doubt = "A mensagem pode não ter ido";
+    static string Check(string name) => $"Confira a conversa com {name}: o texto pode ter ficado no campo.";
 
     /// <summary>O aplicativo da Meta no Windows, como os avisos e o menu Iniciar o identificam.</summary>
     internal const string AppId = "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App";
@@ -274,7 +280,7 @@ public static class WhatsApp
     const RegexOptions Loose = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
     const string Note = @"(?:mensagem|msg)(?:\s+(?:(?:bem|mais|muito)\s+)?(?:formal|profissional|educada|séria))?";
     static readonly Regex
-        Told = new($@"^{Verb}\s+(?:uma\s+)?{Note}{App}\s+{To}(?<who>.+?){App}(?:\s*:\s*|\s*,?\s+(?:dizendo|falando|avisando)\s*:?\s*|{Words})(?<text>.+)$", Loose),
+        Told = new($@"^{Verb}\s+(?:uma\s+)?{Note}{App}\s+{To}(?<who>.+?){App}(?:\s*:\s*|\s*,?\s+(?:dizendo|falando|avisando)\s*[:,;.]?\s*|{Words})(?<text>.+)$", Loose),
         Quick = new($@"^{Verb}\s+(?:uma?\s+)?(?:[""“](?<text>[^""”]+)[""”]|(?<text>{Greeting}))\s+{To}(?<who>.+?){App}$", Loose),
         Whom = new($@"^{Verb}\s+(?:uma\s+)?{Note}{App}\s+{To}(?<who>.+?){App}$", Loose),
         Bare = new($@"^{Verb}\s+(?:uma\s+)?{Note}{App}$", Loose);
@@ -297,9 +303,26 @@ public static class WhatsApp
         if (who.Length == 0 || words > (ai ? 3 : 5) || ai && Regex.IsMatch(who, @"\se\s", Loose)
             || Regex.IsMatch(who, @"\s(?:que|se|perguntando|pedindo)\s", Loose)) return null;
         if (text.StartsWith("que ", StringComparison.OrdinalIgnoreCase)) { if (ai) return null; text = text[4..]; }
-        text = text.Trim('"', '“', '”', ' ');
+        text = text.Trim('"', '“', '”', ' ').TrimStart(',', ';', ':', '.', ' ');      // a pausa depois de "dizendo" vira vírgula
         if (text.Length > 0) text = char.ToUpper(text[0], CultureInfo.CurrentCulture) + text[1..];
-        return new(OrbVerb.Message, Arg: who, Text: Short(text, MaxText), Formal: OrbText.WantsFormal(said));
+        return new(OrbVerb.Message, Arg: who, Text: text, Formal: OrbText.WantsFormal(said));
+    }
+
+    static readonly Regex Relayed = new(@"^(?:avis[ae]r?|fal[ae]r?|di(?:z|ga|zer)|cont[ae]r?|respond[ae]r?|respond[ea])\s+(?:para|pra|pro|ao|à|a|o)\s+(?:[oa]\s+)?(?:(?:minha|meu)\s+)?(?<who>[\p{L}'’-]+(?:\s+[\p{L}'’-]+){0,2}?)\s*,?\s+(?:dizendo\s+|falando\s+)?que\s+(?<text>.+)$", Loose),
+        Nobody = new(@"^(?:mim|eu|n[oó]s|gente|todos|todas|todo\s.*|voc[eê]s?|el[ea]s?|algu[eé]m|ningu[eé]m|pessoal|galera|horas?|tempo)$", Loose), Third = new(@"\b(?:el[ea]s?|del[ea]s?)\b", Loose);
+
+    /// <summary>
+    /// "Avisa a Maria que cheguei", sem IA. "Que ela esqueceu a chave" teria de ser reescrito para "você": aí fica só a
+    /// pessoa, e o Orb pergunta o texto. Quem chama precisa confirmar antes de enviar.
+    /// </summary>
+    internal static OrbCommand? Relay(string said)
+    {
+        var hit = Relayed.Match(Preamble.Replace(Regex.Replace(said.Trim(), @"\s+", " "), ""));
+        if (!hit.Success || Nobody.IsMatch(hit.Groups["who"].Value)) return null;
+        string text = hit.Groups["text"].Value.Trim();
+        if (Third.IsMatch(text)) text = "";
+        else text = char.ToUpper(text[0], CultureInfo.CurrentCulture) + text[1..];
+        return new(OrbVerb.Message, Arg: Clean(hit.Groups["who"].Value), Text: text, Formal: OrbText.WantsFormal(said));
     }
 }
 

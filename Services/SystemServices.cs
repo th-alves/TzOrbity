@@ -73,6 +73,8 @@ public sealed class AudioService
     readonly MMDeviceEnumerator _en = new();
     MMDevice? _render;
     public event Action? VolumeChanged;
+    /// <summary>Uma saída de som foi ligada, desligada ou virou a padrão. Pode chegar em rajada.</summary>
+    public event Action? OutputsChanged;
     public event Action? MicChanged;
     public IReadOnlyList<string> MicApps { get; private set; } = Array.Empty<string>();
     public bool MicInUse => MicApps.Count > 0;
@@ -86,7 +88,7 @@ public sealed class AudioService
         if (_started || _stopped) return;
         _started = true;
         FollowOutput();
-        try { _en.RegisterEndpointNotificationCallback(_watch = new OutputWatch(OnOutputChanged)); }
+        try { _en.RegisterEndpointNotificationCallback(_watch = new OutputWatch(OnOutputChanged, OnOutputsChanged)); }
         catch (Exception e) { _watch = null; Log.Write(e); }
         _mic.Tick += OnMicTick;
         Settings.Changed += SyncMicPolling;
@@ -102,6 +104,13 @@ public sealed class AudioService
     {
         if (!_stopped) Application.Current?.Dispatcher.InvokeAsync(() => { if (!_stopped && FollowOutput()) VolumeChanged?.Invoke(); });
     }
+
+    void OnOutputsChanged()
+    {
+        if (!_stopped) Application.Current?.Dispatcher.InvokeAsync(SayOutputs);
+    }
+
+    internal void SayOutputs() { if (!_stopped) OutputsChanged?.Invoke(); }
 
     /// <summary>Passa a comandar a saída de som padrão de agora (fone ligado, Bluetooth, troca no Windows). True = mudou.</summary>
     internal bool FollowOutput()
@@ -133,12 +142,12 @@ public sealed class AudioService
         _render = null;
     }
 
-    sealed class OutputWatch(Action changed) : NAudio.CoreAudioApi.Interfaces.IMMNotificationClient
+    sealed class OutputWatch(Action changed, Action outputs) : NAudio.CoreAudioApi.Interfaces.IMMNotificationClient
     {
-        public void OnDefaultDeviceChanged(DataFlow flow, Role role, string id) { if (flow == DataFlow.Render && role == Role.Multimedia) changed(); }
-        public void OnDeviceStateChanged(string id, DeviceState state) { }
-        public void OnDeviceAdded(string id) { }
-        public void OnDeviceRemoved(string id) { }
+        public void OnDefaultDeviceChanged(DataFlow flow, Role role, string id) { if (flow == DataFlow.Render && role == Role.Multimedia) { changed(); outputs(); } }
+        public void OnDeviceStateChanged(string id, DeviceState state) => outputs();
+        public void OnDeviceAdded(string id) => outputs();
+        public void OnDeviceRemoved(string id) => outputs();
         public void OnPropertyValueChanged(string id, PropertyKey key) { }
     }
 
@@ -201,6 +210,26 @@ public sealed class AudioService
         set { try { if (_render != null) _render.AudioEndpointVolume.Mute = value; } catch (Exception e) { Log.Write(e); } }
     }
 
+    /// <summary>O microfone padrão do Windows; vazio = este PC não tem nenhum. Nulo até a primeira leitura.</summary>
+    public string? MicName { get; private set; }
+
+    /// <summary>Relê só o nome do microfone. Falha de leitura não quer dizer que ele sumiu.</summary>
+    public async Task ReadMicNameAsync()
+    {
+        if (Demo.On || _stopped) return;
+        MicName = await Task.Run(() =>
+        {
+            try
+            {
+                using var en = new MMDeviceEnumerator();
+                using var mic = en.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
+                return mic.FriendlyName;
+            }
+            catch (Exception e) when (MixerService.NoAudioEndpoint(e)) { return ""; }
+            catch (Exception e) { Log.Write(e); return MicName; }
+        });
+    }
+
     async Task PollMicAsync()
     {
         if (_stopped || _busy) return;
@@ -253,6 +282,14 @@ public sealed class DisplayDevice
     public uint Min, Max, Cur;
     public bool HasContrast;
     public uint CMin, CMax, CCur;
+
+    /// <summary>As mesmas telas, na mesma ordem, ainda que relidas. Sem chave, só o próprio objeto conta.</summary>
+    internal static bool SameScreens(IReadOnlyList<DisplayDevice> a, IReadOnlyList<DisplayDevice> b) => a.Count == b.Count
+        && a.Zip(b).All(p => p.First == p.Second || p.First.Key.Length > 0 && p.First.Key.Equals(p.Second.Key, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>A mesma tela na lista de agora: uma releitura troca os objetos enquanto a barra ainda segura o antigo.</summary>
+    internal static DisplayDevice? Now(IReadOnlyList<DisplayDevice> devices, DisplayDevice d) =>
+        devices.Contains(d) ? d : d.Key.Length == 0 ? null : devices.FirstOrDefault(x => x.Key.Equals(d.Key, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>"\\?\DISPLAY#AOC2702#5&amp;4c&amp;0&amp;UID4357#{…}" → "AOC2702\5&amp;4c&amp;0&amp;UID4357", a mesma chave do WMI.</summary>
     public static string KeyOfInterface(string id)
@@ -459,8 +496,13 @@ public sealed class BrightnessService
                 // Retirar e ler de uma vez: ler e depois apagar podia perder um valor que chegou no meio.
                 if (!_pending.TryRemove(d, out uint v)) continue;
                 await _gate.WaitAsync().ConfigureAwait(false);
-                try { if (!_stopping && Devices.Contains(d)) Write(d, v); }
+                bool other = false;
+                try
+                {
+                    if (!_stopping && DisplayDevice.Now(Devices, d) is { } now) { other = now != d; now.Cur = v; Write(now, v); }
+                }
                 finally { _gate.Release(); }
+                if (other) NotifyChanged();
                 await Task.Delay(90);
             }
         }
@@ -524,8 +566,9 @@ public sealed class BrightnessService
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (!_stopping && Devices.Contains(d) && d.CCur == v && !Native.SetMonitorContrast(d.Handle, v))
-                Log.Write("Falha ao ajustar contraste.");
+            if (_stopping || d.CCur != v || DisplayDevice.Now(Devices, d) is not { HasContrast: true } now) return;
+            now.CCur = v;
+            if (!Native.SetMonitorContrast(now.Handle, v)) Log.Write("Falha ao ajustar contraste.");
         }
         catch (Exception e) { Log.Write(e); }
         finally { _gate.Release(); }
@@ -542,6 +585,12 @@ public sealed class BluetoothService
     const string BatteryKey = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
     const string ContainerKey = "System.Devices.ContainerId";
     public bool? RadioOn;
+    /// <summary>Já perguntou ao Windows: antes disso, sem resposta não quer dizer que não há Bluetooth.</summary>
+    public bool Asked { get; private set; }
+    /// <summary>O Windows respondeu que não há rádio nenhum. Acesso negado ou erro não contam: aí o PC pode ter Bluetooth.</summary>
+    public bool Missing { get; private set; }
+    /// <summary>O rádio já respondeu; os aparelhos e as baterias levam segundos a mais.</summary>
+    public event Action? RadioRead;
     public List<BtDevice> Devices { get; private set; } = new();
     Radio? _radio;
     // Bateria via GATT (BLE) é cara de ler: guarda por 2 minutos por aparelho.
@@ -568,13 +617,16 @@ public sealed class BluetoothService
         if (Demo.On) return;
         try
         {
-            await Radio.RequestAccessAsync();
+            var access = await Radio.RequestAccessAsync();
             var radios = await Radio.GetRadiosAsync();
             var bt = radios.FirstOrDefault(r => r.Kind == RadioKind.Bluetooth);
             _radio = bt; RadioOn = bt == null ? null : bt.State == RadioState.On;
+            Missing = bt == null && access is not (RadioAccessStatus.DeniedByUser or RadioAccessStatus.DeniedBySystem);
             _radioFailed = false;
         }
-        catch (Exception e) { Log.Write(e); Health.Fail("bluetooth", e.Message); _radioFailed = true; RadioOn = null; }
+        catch (Exception e) { Log.Write(e); Health.Fail("bluetooth", e.Message); _radioFailed = true; RadioOn = null; Missing = false; }
+        Asked = true;
+        RadioRead?.Invoke();
 
         // 1) Bateria por "container": o Windows publica a % (Hands-Free/AVRCP/HID) num nó filho do aparelho,
         //    não no nó Bluetooth em si. Junta tudo que tem a propriedade, indexado pelo ContainerId.

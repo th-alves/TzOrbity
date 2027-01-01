@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.IO.Pipes;
 using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -19,6 +20,15 @@ namespace TzOrbity.Tests;
 static partial class Program
 {
     static int _pass, _fail;
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern IntPtr CommandLineToArgvW(string line, out int count);
+    /// <summary>Como o próprio Windows separa uma linha de comando.</summary>
+    static string[] SplitLine(string line)
+    {
+        IntPtr list = CommandLineToArgvW(line, out int count);
+        return Enumerable.Range(0, count).Select(i => System.Runtime.InteropServices.Marshal.PtrToStringUni(System.Runtime.InteropServices.Marshal.ReadIntPtr(list, i * IntPtr.Size))!).ToArray();
+    }
 
     static void Check(string name, bool ok, string? detail = null)
     {
@@ -47,6 +57,10 @@ static partial class Program
     static int Run(string[] args)
     {
         WhatsApp.Installed = () => false;      // igual em qualquer PC: quem precisa do WhatsApp o declara
+        // Nenhum teste chega ao WhatsApp de verdade, nem com a gravação dos ajustes ligada: ele apertaria Enviar.
+        WhatsApp.Launch = _ => { };
+        WhatsApp.Search = (_, _, _, _, _) => Task.FromResult(new WhatsAppFound(WhatsAppPick.Unseen, Array.Empty<string>()));
+        WhatsApp.ToNumber = (_, open, _) => { open(); return Task.FromResult(WhatsAppPick.Opened); };
         string previousDir = Settings.DataDir;
         bool previousEphemeral = Settings.Ephemeral;
         string dir = TempDir(); Directory.CreateDirectory(dir);
@@ -59,6 +73,37 @@ static partial class Program
                 GameTests();
                 return Report();
             }
+            if (args is ["--arquivos"])
+            {
+                FileTrayDetectionTests(); WriteRetryTests(); ClipboardVaultReadFailure(); CalendarSourceTests(); SecurityBackupTests();
+                return Report();
+            }
+            if (args is ["--discord"])
+            {
+                DiscordTests();
+                return Report();
+            }
+            if (args is ["--agents"])
+            {
+                AgentHooksTests();
+                ClaudeSessionTests();
+                CodexSessionTests();
+                CodexWorkTests();
+                AgentPageTests();
+                ApprovalTests();
+                return Report();
+            }
+            if (args is ["--caca"])
+            {
+                SecurityHuntTests(); ApprovalTests(); AnsweredElsewhereTests(); SecurityDataTests(); SecurityInputTests();
+                return Report();
+            }
+            if (args is ["--approval"])
+            {
+                ApprovalTests();
+                AnsweredElsewhereTests();
+                return Report();
+            }
             if (args is ["--home-edit"])
             {
                 HomeEditTests();
@@ -69,9 +114,60 @@ static partial class Program
                 MediaLiveTests();
                 return Report();
             }
+            if (args is ["--som-real"])
+            {
+                SomRealTests();
+                return Report();
+            }
+            // Diagnóstico: um MediaService de verdade por 20 s (o título não é impresso).
+            if (args is ["--ouvir"])
+            {
+                Settings.Ephemeral = true; Settings.Current.OnlineAsked = true;      // capas ligadas, sem gravar nada
+                var context = new System.Windows.Threading.DispatcherSynchronizationContext();
+                SynchronizationContext.SetSynchronizationContext(context);
+                var media = new MediaService();
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                string last = "";
+                void Say()
+                {
+                    var now = $"sessão={media.HasSession} tocando={media.Playing} título={media.Title.Length} letras app={(media.AppId.Length > 0)} capa={media.Cover != null}";
+                    if (now != last) { last = now; Console.WriteLine($"{clock.Elapsed.TotalSeconds,5:0.0} s  {now}"); }
+                }
+                _ = media.StartAsync();
+                media.ListenForDiagnosis();
+                var frame = new System.Windows.Threading.DispatcherFrame();
+                var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+                t.Tick += (_, _) => { Say(); if (clock.Elapsed.TotalSeconds >= 20) { t.Stop(); frame.Continue = false; } };
+                t.Start();
+                System.Windows.Threading.Dispatcher.PushFrame(frame);
+                Say();
+                if (BrowserSound.Listen() is { Named: true } heard)
+                {
+                    var took = System.Diagnostics.Stopwatch.StartNew();
+                    var (platform, cover) = Task.Run(() => YouTubeArt.ResolveAsync(heard.Title)).GetAwaiter().GetResult();
+                    var id = Task.Run(() => YouTubeArt.SearchVideoIdAsync(heard.Title, default)).GetAwaiter().GetResult();
+                    Console.WriteLine($"capa direta: plataforma={platform} capa={cover != null} busca pelo título achou={id != null} covers={Settings.Current.VideoCoversOn} em {took.Elapsed.TotalSeconds:0.0} s");
+                }
+                media.Stop();
+                var cpu = System.Diagnostics.Process.GetCurrentProcess().TotalProcessorTime;
+                for (int n = 0; n < 50; n++) BrowserSound.Listen();
+                Console.WriteLine($"cada escuta: {(System.Diagnostics.Process.GetCurrentProcess().TotalProcessorTime - cpu).TotalMilliseconds / 50:0.0} ms de CPU");
+                return 0;
+            }
             if (args is ["--whatsapp"])
             {
                 WhatsAppSendTests();
+                return Report();
+            }
+            // Abre o Edge fora da vista, com um perfil temporário: o Enviar numa página de verdade.
+            if (args is ["--whatsapp-web"])
+            {
+                WhatsAppWebTests();
+                return Report();
+            }
+            if (args is ["--teclas"])
+            {
+                HeldKeyTests(); MediaStageTests();
                 return Report();
             }
             if (args is ["--settings"])
@@ -90,6 +186,8 @@ static partial class Program
                 MicSessionTests();
                 var firstLine = Perf.Line();
                 Check("Perf sem Prime lê RAM positiva", Perf.RamMb > 0, firstLine);
+                Check("Perf separa a memória em uso da reservada", firstLine.Contains("MB reservados")
+                    && firstLine.Contains("MB em uso, ") == Perf.InUseMb > 0 && Perf.InUseMb <= Environment.WorkingSet / 1048576.0 + 5, firstLine);
                 Check("Perf inicia com CPU n/d", firstLine.Contains("CPU n/d"), firstLine);
                 Check("Perf inicia com p95 n/d sem quadros", firstLine.Contains("p95 n/d"), firstLine);
 
@@ -102,11 +200,17 @@ static partial class Program
                 BlinkTests();
                 SnakeTests();
                 PollingPageTests();
+                CoverWashTests();
                 HomeMediaTimerTests();
                 CameraFrameBufferTests();
                 AmbienceTimerTests();
+                ClipboardContentTests();
+                ScreenIdentityTests();
+                CalendarSourceTests();
                 FixedPreviewTests();
                 PageHeadAndButtonTests();
+                NoteUndoTests();
+                TaskUndoTests();
                 NavAndCoverTests();
                 ShelfTests();
                 ShelfMigrationTests();
@@ -166,13 +270,51 @@ static partial class Program
             if (args is ["--levels", ..])      // --levels <pasta>: também fotografa cada combinação
             {
                 MixerTests();
+                MixerOutputTests();
                 LevelControlTests();
                 SystemPageFits(args.ElementAtOrDefault(1));
+                return Report();
+            }
+            if (args is ["--sistema", ..])     // --sistema <pasta>: também fotografa; --sistema real [pasta]: só lê este PC, e com a pasta abre a página viva
+            {
+                if (args.ElementAtOrDefault(1) == "real") { SystemReal(); if (args.Length > 2) SystemLive(args[2]); return Report(); }
+                SystemPageFits(args.ElementAtOrDefault(1));
+                SystemPageTests();
+                return Report();
+            }
+            if (args is ["--mini-orb"])
+            {
+                MiniOrbTests();
+                return Report();
+            }
+            if (args is ["--orb"])
+            {
+                OrbSenseTests();
+                OrbSpeechTests();
+                OrbLevels();
+                OrbUnderstanding();
+                OrbCallPrint();
+                OnlineEarTests();
+                OrbLetterTests();
+                LocalEarTests();
+                OrbRepairs();
+                return Report();
+            }
+            if (args is ["--parte", var piece] && piece.Split('/') is [var one, var of] && int.TryParse(one, out int part) && int.TryParse(of, out int parts) && part >= 1 && part <= parts)
+            {
+                if (part == 1) FlushAllTests();      // como na lista inteira: antes de tudo
+                return RunTests(part, parts);
+            }
+            if (args is ["--orb-repairs"])
+            {
+                OrbRepairs();
                 return Report();
             }
             if (args is ["--motion"])
             {
                 Console.WriteLine("Teste parcial de movimento, posicionamento e letras");
+                _ = System.IO.Packaging.PackUriHelper.UriSchemePack;   // as fontes embutidas precisam dele
+                if (Application.Current == null) _ = new Application();
                 MotionTests();
                 LyricsParsingTests();
                 PlacementTests();
@@ -217,6 +359,18 @@ static partial class Program
             var gap = new WaterTracker();
             Check("preserva lacunas e descarta o oitavo dia", gap.DrinkingDaysMask == 0b1100000);
             gap.Stop();
+
+            // Outra leitura logo depois da meia-noite não pode calar o aviso: a tela aberta ficaria nos copos de ontem.
+            var open = new WaterTracker(); int told = 0;
+            open.Set(3); open.Changed += () => told++;
+            var inner = (JsonStore<WaterData>)typeof(WaterTracker).GetField("_s", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(open)!;
+            void Minute() => typeof(WaterTracker).GetMethod("OnTick", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(open, [null, EventArgs.Empty]);
+            open.SetReminders(false); Minute(); told = 0;
+            inner.Data.Date = DateTime.Today.AddDays(-1).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture); inner.Data.Glasses = 3;
+            typeof(WaterTracker).GetField("_told", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.SetValue(open, inner.Data.Date);
+            int left = open.Glasses; Minute(); Minute();
+            Check("água: virou o dia, a tela aberta é avisada uma vez mesmo se outro leu antes", left == 0 && told == 1, $"{left} {told}");
+            open.Stop();
         }
         finally
         {
@@ -459,6 +613,20 @@ static partial class Program
         bool firedSlow = false;
         for (int i = 0; i < 6 && !firedSlow; i++) firedSlow = MotionHost.ShouldStep(ref accSlow, 1 / 60.0, 1 / 30.0, 0.5, out stepSlow);
         Check("qualidade 0,5 dobra o período do consumidor lento", firedSlow && Math.Abs(stepSlow - 2 / 30.0) < 0.02, $"passo {stepSlow:0.0000}");
+        double early = 0;
+        Check("no relógio lento, o tique que chega cedo não pula um quadro",
+            MotionHost.ShouldStep(ref early, .025, 1 / 30.0, 1, out _, .7) && !MotionHost.ShouldStep(ref early, .025, 1 / 30.0, 1, out _));
+        {
+            // Entrou pedindo todo quadro, passou a pedir 30 e saiu: o vsync não pode ficar ligado para quem vem depois.
+            _ = System.IO.Packaging.PackUriHelper.UriSchemePack;
+            if (Application.Current == null) _ = new Application();
+            var (moody, calm) = (new MotionLoop(() => { }), new MotionLoop(() => { }) { MinInterval = 1 / 30.0 });
+            int others = MotionHost.SinksCount;
+            moody.Kick(); bool fast = MotionHost.RenderSubscriptions == 1;
+            moody.MinInterval = 1 / 30.0; moody.Stop();
+            calm.Kick(); int left = MotionHost.RenderSubscriptions; calm.Stop();
+            Check("quem muda de ritmo não deixa o relógio acelerado", others > 0 || fast && left == 0 && !MotionHost.Running, $"rápido {fast}, vsync {left}, outros {others}");
+        }
         Check("carga alta reduz a qualidade em degrau", MotionHost.NextQuality(1.0, 3.0, 10, true, 0) == 0.75);
         Check("qualidade não cai abaixo de 0,5", MotionHost.NextQuality(0.5, 5.0, 40, false, 2) == 0.5);
         Check("desempenho leve recupera a qualidade", MotionHost.NextQuality(0.75, 0.5, 10, false, 0) == 1.0);
@@ -466,14 +634,13 @@ static partial class Program
         Check("máquina que não acompanha afina a névoa", MotionHost.NextQuality(1.0, 0.2, 41, false, 1) == 0.75);
         Check("faixa intermediária mantém a qualidade (histerese)", MotionHost.NextQuality(0.75, 1.5, 16, false, 2) == 0.75);
         Check("repouso profundo exige recolhida, assentada e 45 s ociosa",
-            IslandWindow.ShouldDeepRest(true, true, false, false, false, IslandWindow.DeepRestIdleMs, IslandWindow.DeepRestCooldownMs));
+            IslandWindow.ShouldDeepRest(true, true, false, false, IslandWindow.DeepRestIdleMs, IslandWindow.DeepRestCooldownMs));
         Check("repouso profundo não dispara expandida, em edição, dormindo ou no intervalo",
-            !IslandWindow.ShouldDeepRest(false, true, false, false, false, 999999, 999999)
-            && !IslandWindow.ShouldDeepRest(true, true, true, false, false, 999999, 999999)
-            && !IslandWindow.ShouldDeepRest(true, true, false, true, false, 999999, 999999)
-            && !IslandWindow.ShouldDeepRest(true, true, false, false, true, 999999, 999999)
-            && !IslandWindow.ShouldDeepRest(true, true, false, false, false, 1000, 999999)
-            && !IslandWindow.ShouldDeepRest(true, true, false, false, false, 999999, 1000));
+            !IslandWindow.ShouldDeepRest(false, true, false, false, 999999, 999999)
+            && !IslandWindow.ShouldDeepRest(true, true, true, false, 999999, 999999)
+            && !IslandWindow.ShouldDeepRest(true, true, false, true, 999999, 999999)
+            && !IslandWindow.ShouldDeepRest(true, true, false, false, 1000, 999999)
+            && !IslandWindow.ShouldDeepRest(true, true, false, false, 999999, 1000));
     }
 
     static void GameTests()
@@ -1163,6 +1330,7 @@ static partial class Program
     {
         Console.WriteLine("letras locais: título de vídeo e sincronização LRC");
         var track = LyricsService.Clean("Luar - Horizonte (Official Video) [4K]", "Luar - Topic");
+        Check("vídeo de mais de uma hora não vai ao serviço de letras", LyricsService.Searchable(3600) && LyricsService.Searchable(0) && !LyricsService.Searchable(3601));
         Check("extrai faixa e artista do vídeo", track == ("Horizonte", "Luar"));
         Check("limpa o sufixo do canal sem perder o título",
             LyricsService.Clean("Céu Azul [Lyrics]", "LuarVEVO") == ("Céu Azul", "Luar"));
@@ -1223,125 +1391,172 @@ static partial class Program
         Check("cor desconhecida volta ao padrão", K.SetAccent("outra") == "lime" && K.Accent.Color == K.Accents[0].Color);
     }
 
-    static int RunTests()
+    /// <param name="part">Só um pedaço da lista, contado de 1: as partes são processos separados e podem rodar juntas (<c>--parte 1/4</c>).</param>
+    static int RunTests(int part = 1, int parts = 1)
     {
-        MicSessionTests();
-        NotifyFailureTests();   // primeiro: prova o aviso sem nenhuma Application WPF criada
-        AccentTests();
-        CaptureRequestTests();
-        MotionTests();
-        LyricsParsingTests();
-        ClaudeHooksTests();
-        AgentHooksTests();
-        AtomicFileTests();
-        BackupRoundTrip();
-        BackupRejectsTraversal();
-        BackupManifest();
-        BackupImages();
-        BackupRejectsInvalid();
-        RunVaultGroup(BackupClipboardVault);
-        RunVaultGroup(BackupPortable);
-        RunVaultGroup(ClipboardImageFailure);
-        RunVaultGroup(ClipboardVaultReadFailure);
-        RunVaultGroup(ClipboardUnpinCommit);
-        BackupRollback();
-        BackupExportFailure();
-        BackupPending();
-        BackupInterruptedJournal();
-        CalendarRecurrence();
-        TaskRecurrence();
-        TaskUndoAfterDue();
-        LogRotation();
-        Durations();
-        IpcReaderTests();
-        DiagnosticsGroups();
-        Supervisor();
-        IsolateTests();
-        CometTests();
-        BondTests();
-        StyleHopTests();
-        FaultTests();
-        MixerTests();
-        LevelControlTests();
-        SystemPageFits();
-        EnduranceTests();
-        ClaudeSessionTests();
-        BannerTests();
-        WelcomeSetting();
-        ShotArgs();
-        ShotInk();
-        PlacementTests();
-        FitSizes();
-        CollapsedLimits();
-        HomeBoardTests();
-        HomeEditTests();
-        MeetingLinkTests();
-        HomeListTests();
-        HomeSettingsCompat();
-        UpdatePlanTests();
-        SecurityCoreTests();
-        SecurityOrbTests();
-        WhatsAppSendTests();
-        HeldNoticeTests();
-        SecurityNetTests();
-        SecurityDataTests();
-        SecurityBackupTests();
-        SecurityVaultTests();
-        SecurityInputTests();
-        BootGuardTests();
-        ErrorAlertTests();
-        IslandHealthTests();
-        OrderingTests();
-        HomeSectionTests();
-        WeatherTests();
-        MediaFitTests();
-        GlassBlurTests();
-        RailHugTests();
-        FocusLogTests();
-        WaterHistoryTests();
-        FocusAnimationTests();
-        EdgeAndDropTests();
-        FocusFillTests();
-        ScheduleInputTests();
-        ShortcutTests();
-        RoutineTests();
-        MicDndTests();
-        PageCacheTests();
-        YouTubeTests();
-        OrbUnderstanding();
-        OrbCallPrint();
-        OrbLife();
-        OrbIntelligence();
-        WhatsAppDrafts();
-        InboxCleanupTests();
-        InboxReplyTests();
-        WindowsNotificationDeduplication();
-        WindowsNotificationsWithoutPackage();
-        ReplyTests();
-        ToastPhotoTests();
-        AppLogoTests();
-        MediaPillTests();
-        SnakeTests();
-        NavAndCoverTests();
-        ShelfTests();
-        ShelfMigrationTests();
-        RepairMediaTests();
-        DeleteUserDataTests();
-        RebrandTests();
-        FileTrayDetectionTests();
-        DownloadMonitorTests();
-        DownloadSizeTests();
-        DownloadMiniTests();
-        SettingsMigrationTests();
-        SettingsSubscriberTests();
-        LoadToolSessionTests();
-        SettingsSearchTests();
-        HotkeyTests();
-        ResetKeepsVersionsTests();
-        CityNameTests();
-        SettingsWindowTests();
-        PasswordDialogTests();
-        SoakTests();
+        Action[] all =
+        {
+            MicSessionTests,
+            NotifyFailureTests,   // primeiro: prova o aviso sem nenhuma Application WPF criada
+            AccentTests,
+            CaptureRequestTests,
+            MotionTests,
+            MiniOrbTests,
+            OrbSenseTests,
+            OrbSpeechTests,
+            OnlineEarTests,
+            OrbLetterTests,
+            LocalEarTests,
+            OrbRepairs,
+            LyricsParsingTests,
+            ClaudeHooksTests,
+            AgentHooksTests,
+            DiscordTests,
+            AtomicFileTests,
+            BackupRoundTrip,
+            BackupRejectsTraversal,
+            BackupManifest,
+            BackupImages,
+            BackupRejectsInvalid,
+            () => RunVaultGroup(BackupClipboardVault),
+            () => RunVaultGroup(BackupPortable),
+            () => RunVaultGroup(ClipboardImageFailure),
+            () => RunVaultGroup(ClipboardVaultReadFailure),
+            () => RunVaultGroup(ClipboardUnpinCommit),
+            BackupRollback,
+            BackupExportFailure,
+            BackupPending,
+            BackupInterruptedJournal,
+            CalendarRecurrence,
+            TaskRecurrence,
+            TaskUndoAfterDue,
+            LogRotation,
+            Durations,
+            IpcReaderTests,
+            DiagnosticsGroups,
+            Supervisor,
+            IsolateTests,
+            CometTests,
+            BondTests,
+            StyleHopTests,
+            FaultTests,
+            MixerTests,
+            MixerOutputTests,
+            LevelControlTests,
+            () => SystemPageFits(),
+            SystemPageTests,
+            EnduranceTests,
+            ClaudeSessionTests,
+            CodexSessionTests,
+            CodexWorkTests,
+            AgentPageTests,
+            BannerTests,
+            WelcomeSetting,
+            ShotArgs,
+            ShotInk,
+            PlacementTests,
+            FitSizes,
+            CollapsedLimits,
+            HomeBoardTests,
+            HomeEditTests,
+            MeetingLinkTests,
+            HomeListTests,
+            HomeSettingsCompat,
+            UpdatePlanTests,
+            SecurityCoreTests,
+            SecurityOrbTests,
+            WhatsAppSendTests,
+            HeldNoticeTests,
+            SecurityNetTests,
+            SecurityHuntTests,
+            SecurityDataTests,
+            SecurityBackupTests,
+            SecurityVaultTests,
+            SecurityInputTests,
+            BootGuardTests,
+            ErrorAlertTests,
+            IslandHealthTests,
+            OrderingTests,
+            HomeSectionTests,
+            WeatherTests,
+            MediaFitTests,
+            GlassBlurTests,
+            RailHugTests,
+            FocusLogTests,
+            WaterHistoryTests,
+            FocusAnimationTests,
+            EdgeAndDropTests,
+            FocusFillTests,
+            ScheduleInputTests,
+            ShortcutTests,
+            MicDndTests,
+            DndTests,
+            WindowsBannerTests,
+            RepeatedNoticeTests,
+            AgentViewTests,
+            ApprovalTests,
+            AnsweredElsewhereTests,
+            AgentNoteTests,
+            BrowserSoundTests,
+            UninstallTests,
+            ApprovalPlaceTests,
+            PageCacheTests,
+            YouTubeTests,
+            OrbUnderstanding,
+            OrbLevels,
+            OrbCallPrint,
+            OrbLife,
+            OrbIntelligence,
+            WhatsAppDrafts,
+            InboxCleanupTests,
+            InboxReplyTests,
+            WindowsNotificationDeduplication,
+            WindowsNotificationsWithoutPackage,
+            ReplyTests,
+            ToastPhotoTests,
+            AppLogoTests,
+            MediaPillTests,
+            SnakeTests,
+            NavAndCoverTests,
+            ShelfTests,
+            ShelfMigrationTests,
+            RepairMediaTests,
+            DeleteUserDataTests,
+            RebrandTests,
+            FileTrayDetectionTests,
+            WriteRetryTests,
+            DownloadMonitorTests,
+            DownloadSizeTests,
+            DownloadMiniTests, AgentMiniTests, AgentCastTests, LyricStageTests, LyricsFinderTests, MediaStageTests,
+            SettingsMigrationTests,
+            SettingsSubscriberTests,
+            LoadToolSessionTests,
+            SettingsSearchTests,
+            HotkeyTests,
+            ResetKeepsVersionsTests,
+            CityNameTests,
+            SettingsWindowTests,
+            PasswordDialogTests,
+            HeldKeyTests,
+            SoakTests,
+            // Estes só rodavam no grupo --island-ui.
+            PollingPageTests,
+            CoverWashTests,
+            HomeMediaTimerTests,
+            CameraFrameBufferTests,
+            AmbienceTimerTests,
+            ClipboardContentTests,
+            ScreenIdentityTests,
+            CalendarSourceTests,
+            FixedPreviewTests,
+            PageHeadAndButtonTests,
+            NoteUndoTests,
+            TaskUndoTests,
+        };
+        int from = all.Length * (part - 1) / parts, till = all.Length * part / parts;
+        if (parts > 1) Console.WriteLine($"Parte {part} de {parts}: grupos {from + 1} a {till} de {all.Length}");
+        if (part > 1 && Application.Current == null) { _ = System.IO.Packaging.PackUriHelper.UriSchemePack; _ = new Application(); }      // a primeira parte prova o aviso sem ela
+        foreach (var group in all[from..till]) group();
         return Report();
     }
 
@@ -1392,20 +1607,25 @@ static partial class Program
         Svc.Contacts.Replace(Array.Empty<Contact>());
         try
         {
+            // Sem os programas deste PC, que outro teste pode ter lido: a conta de frases mudaria de um PC para outro.
+            var programs = AppCatalog.Fixture([]);
             var g = OrbService.Build();
+            AppCatalog.Fixture(programs);
             foreach (var said in new[] { "enviar mensagem", "enviar mensagem no whatsapp", "enviar uma mensagem", "envia uma mensagem no whatsapp", "mande uma mensagem", "quero mandar uma mensagem", "mandar um zap" })
                 Check($"\"{said}\" é entendido por voz", g.Resolve(said)?.Command is { Verb: OrbVerb.Message, Arg: "" });
             foreach (var said in new[] { "enviar mensagem para yuri", "mandar mensagem pro yuri", "enviar uma mensagem para o yuri", "enviar mensagem para yuri no whatsapp" })
                 Check($"\"{said}\" vale sem nenhum contato guardado", g.Resolve(said)?.Command is { Verb: OrbVerb.Message, Arg: "yuri" });
             Check("com o chamado na frente também", g.Resolve("e aí orb enviar uma mensagem no whatsapp") is { Called: true, Command.Verb: OrbVerb.Message });
             var lines = g.Lines();
-            Check("a lista continua sem repetidos e num tamanho que o Windows prepara rápido", lines.Distinct().Count() == lines.Count && lines.Count < 21_000 && lines.Except(OrbGrammar.Others).All(l => g.Resolve(l) != null), lines.Count + " frases");
+            Check("a lista continua sem repetidos e num tamanho que o Windows prepara rápido", lines.Distinct().Count() == lines.Count && lines.Count < 30_000 && lines.Except(OrbGrammar.Others).All(l => g.Resolve(l) != null), lines.Count + " frases");
             Check("um nome solto não toma o lugar de um pedido", g.Resolve("sara") == null && g.Resolve("para")?.Command.Verb == OrbVerb.Stop && g.Resolve("thaís") == null);
             var names = OrbGrammar.Answers(OrbGrammar.Names);
             Check("depois de \"Para quem?\" o nome vale sozinho", names.Resolve("yuri")?.Command is { Arg: "yuri" } && names.Resolve("pra sara")?.Command is { Arg: "sara" } && names.Resolve("cancelar")?.Command.Verb == OrbVerb.Cancel);
 
+            const Windows.Media.SpeechRecognition.SpeechRecognitionConfidence Medium = Windows.Media.SpeechRecognition.SpeechRecognitionConfidence.Medium;
             var done = new List<OrbVerb>();
-            OrbService Fresh() { done.Clear(); return new OrbService { Execute = c => { done.Add(c.Verb); return Task.FromResult(("fiz " + c.Verb, "")); } }; }
+            var made = new List<OrbCommand>();
+            OrbService Fresh() { done.Clear(); made.Clear(); return new OrbService { Execute = c => { done.Add(c.Verb); made.Add(c); return Task.FromResult(("fiz " + c.Verb, "")); } }; }
             void Say(OrbService orb, string text, global::Windows.Media.SpeechRecognition.SpeechRecognitionConfidence sure)
             {
                 for (int t = 0; t < 900; t += 50) orb.EarAsync(.3, 50).GetAwaiter().GetResult();
@@ -1440,6 +1660,55 @@ static partial class Program
             Check("ruído parecido com um pedido não vira palpite", done.Count == 0 && orb.Reply.Title == "Não entendi" && orb.Reply.Text.Contains("enviar mensagem"));
             orb = Fresh(); Call(orb); Say(orb, "sim", High);
             Check("\"sim\" sem pergunta não faz nada", done.Count == 0 && orb.Reply.Title == "Não entendi", orb.Reply.Title);
+
+            // Depois de um chamado incerto: uma conversa ao fundo já mexeu no volume assim.
+            void Faint(OrbService o) { for (int i = 0; i < 2; i++) o.Catch("e aí orb", Low, TimeSpan.FromMilliseconds(900)); }
+            orb = Fresh(); Faint(orb); Say(orb, "volume em cinquenta por cento", Medium);
+            Check("chamado incerto: o pedido vira pergunta, e nada muda", done.Count == 0 && orb is { Attentive: true, Brief: true } && orb.Reply.Title.StartsWith("Foi \""), orb.Reply.Title);
+            Say(orb, "sim", High);
+            Check("com o sim, faz", made is [{ Verb: OrbVerb.Volume, To: 50 }], string.Join(",", made.Select(Short)));
+            orb = Fresh(); Faint(orb); Say(orb, "próxima música", Medium); Say(orb, "silenciar", Medium);
+            Check("se a conversa segue com outra coisa, desiste calado", done.Count == 0 && orb is { Awake: false, Reply.Title: "" }, orb.Reply.Title);
+            orb = Fresh(); Faint(orb); Say(orb, "silenciar", Low);
+            Check("e o que ouviu mal nem vira pergunta", done.Count == 0 && !orb.Reply.Title.StartsWith("Foi"), orb.Reply.Title);
+            orb = Fresh(); Faint(orb); orb.Catch("e aí orb", Medium, TimeSpan.FromMilliseconds(900)); Say(orb, "próxima música", Medium);
+            Check("um chamado claro logo depois tira a dúvida", done is [OrbVerb.Next], string.Join(",", done));
+
+            // Brilho e volume, do microfone até a ação.
+            string Did() => string.Join(",", made.Select(Short));
+            orb = Fresh(); Call(orb); Say(orb, "abaixa o volume pra zero por cento", Medium);
+            Check("\"abaixa o volume pra zero\" vai a zero de uma vez", made is [{ Verb: OrbVerb.Volume, To: 0, By: 0 }], Did());
+            orb = Fresh(); Call(orb);
+            for (int t = 0; t < 900; t += 50) orb.EarAsync(.3, 50).GetAwaiter().GetResult();
+            orb.Catch("abaixa o volume", Medium, TimeSpan.FromMilliseconds(900));
+            for (int t = 0; t < 600; t += 50) orb.EarAsync(.005, 50).GetAwaiter().GetResult();
+            Say(orb, "pra vinte por cento", Medium);
+            Check("com uma pausa no meio, termina no valor pedido", made is [.., { Verb: OrbVerb.Volume, To: 20 }], Did());
+            orb = Fresh(); Call(orb); Say(orb, "abaixa o brilho pra dez por cento", Low);
+            Check("porcentagem mal ouvida vira pergunta", made.Count == 0 && orb is { Attentive: true } && orb.Reply.Title.StartsWith("Foi \""), orb.Reply.Title);
+            Say(orb, "sim", High);
+            Check("e o sim faz exatamente ela", made is [{ Verb: OrbVerb.Brightness, To: 10 }], Did());
+
+            orb = Fresh(); orb.Catch("e aí orb abaixa o volume pra vinte por cento", High, TimeSpan.FromMilliseconds(2000));
+            Check("chamado e pedido juntos, com clareza: faz", made is [{ Verb: OrbVerb.Volume, To: 20 }], Did());
+            orb = Fresh(); orb.Catch("e aí orb abaixa o volume pra vinte por cento", Medium, TimeSpan.FromMilliseconds(2000));
+            Check("sem certeza, acorda e pergunta em vez de mexer", made.Count == 0 && orb is { Awake: true, Attentive: true } && orb.Reply.Title == "Foi \"colocar o volume em 20%\"?", orb.Reply.Title);
+            Say(orb, "sim", Medium);
+            Check("e o sim confirma", made is [{ Verb: OrbVerb.Volume, To: 20 }], Did());
+
+            orb = Fresh(); Call(orb); Say(orb, "aumenta o volume", High);
+            int before8 = made.Count;
+            orb.Catch("cinquenta por cento", Medium, TimeSpan.FromMilliseconds(900)); orb.Catch("você pode baixar o som", Medium, TimeSpan.FromMilliseconds(900));
+            Check("depois da resposta, conversa parecida não mexe em nada", before8 == 1 && made.Count == 1, Did());
+            orb.Catch("cinquenta por cento", High, TimeSpan.FromMilliseconds(900));
+            for (int t = 0; t < 3000 && orb.Attentive; t += 50) orb.EarAsync(.005, 50).GetAwaiter().GetResult();
+            Check("mas dito com clareza vale", made is [_, { Verb: OrbVerb.Volume, To: 50 }], Did());
+
+            var all = OrbService.Build();
+            string[] rivals = ["ei orb abaixa o volume pra vinte por cento", "abaixa o volume pra trinta"];
+            Check("atendendo, o pedido incerto não é trocado por um chamado", OrbService.Choose(all, "abaixa o volume pra vinte por cento", Low, () => rivals, true) == ("abaixa o volume pra vinte por cento", Low));
+            Check("dormindo, o que é outra coisa não vira chamado", OrbService.Choose(all, "...", Medium, () => rivals, false) == ("...", Medium) && OrbService.Choose(all, "...", Medium, () => rivals, true) == (rivals[0], Low));
+            Check("dormindo, um chamado em segundo lugar ainda conta como incerto", OrbService.Choose(all, "abaixa o volume pra vinte por cento", Low, () => rivals, false) == (rivals[0], Rejected));
         }
         finally { Settings.Current.OrbAi = ia; Svc.Contacts.Replace(before); }
     }
@@ -1697,6 +1966,16 @@ static partial class Program
         Check("fala desligada e microfone bloqueado levam ao ajuste do Windows",
             SpeechHelp.Explain(new System.Runtime.InteropServices.COMException("", unchecked((int)0x80045509))).Fix == SpeechFix.SpeechPrivacy
             && SpeechHelp.Explain(new UnauthorizedAccessException()).Fix == SpeechFix.Microphone);
+        var refused = new System.Runtime.InteropServices.COMException("Internal Speech Error.", unchecked((int)0x800455A0));
+        Check("voz: aberta como administrador, diz o motivo; sem isso, só o código",
+            SpeechHelp.Explain(refused, admin: true).Message.Contains("administrador") && SpeechHelp.Explain(refused, admin: false).Message.Contains("800455A0"));
+        Check("administrador: só reabre quem tem a forma comum, e a cópia reaberta nunca tenta de novo",
+            Elevation.Wanted(true, true, []) && !Elevation.Wanted(false, true, []) && !Elevation.Wanted(true, false, []) && !Elevation.Wanted(true, true, [Elevation.Mark]));
+        string[] odd = ["--notify", "um \"título\"", @"C:\pasta com espaço\", "", @"a\\""b"];
+        Check("administrador: os argumentos chegam iguais à cópia reaberta", SplitLine(Elevation.Line(@"C:\Meus programas\TzOrbity.exe", odd))
+            .SequenceEqual(odd.Prepend(Elevation.Mark).Prepend(@"C:\Meus programas\TzOrbity.exe")));
+        Check("administrador: a marca não atrapalha um comando", Cli.Parse([Elevation.Mark, "--notify", "A", "B"]) is { Type: "notify", Title: "A", Text: "B" }
+            && Cli.Switches([Elevation.Mark, "--notify", "A"]).Contains(Elevation.Mark));
         Check("erro sem tradução mostra o código, não o texto cru", SpeechHelp.Explain(new System.Runtime.InteropServices.COMException("cru", unchecked((int)0x80004005))) is { Fix: SpeechFix.None } other
             && other.Message.Contains("80004005") && !other.Message.Contains("cru"));
     }
@@ -1704,7 +1983,7 @@ static partial class Program
     static void OrbUnderstanding()
     {
         Console.WriteLine("E aí, Orb: frases, limites e o que não vira ação");
-        var g = new OrbGrammar(new[] { "home", "mirror" }, new[] { "Calculadora", "Configurações", "C++ (x64)", "123" }, new[] { "Foco", "Fim do dia" });
+        var g = new OrbGrammar(new[] { "home", "mirror" }, new[] { "Calculadora", "Configurações", "C++ (x64)", "123" });
         OrbCommand? Ask(string said) => g.Resolve(said)?.Command;
 
         Check("o chamado sozinho acorda, com ou sem vírgula e acento", g.Resolve("E aí, Orb") is { Called: true, Command.Verb: OrbVerb.Wake }
@@ -1724,7 +2003,7 @@ static partial class Program
         Check("duração como se fala", OrbGrammar.TimeText(5) == "5 segundos" && OrbGrammar.TimeText(60) == "1 minuto" && OrbGrammar.TimeText(90) == "1 minuto e 30 segundos"
             && OrbGrammar.TimeText(5400) == "1 hora e 30 minutos");
         var installed = new InstalledApp[] { new("Google Chrome", "Chrome"), new("Spotify", "s"), new("Bloco de Notas", "n"), new("Visual Studio Code", "vs"), new("Visual Studio 2022", "v22"), new("Configurações", "cfg") };
-        var withApps = new OrbGrammar(new[] { "home" }, new[] { "Spotify" }, Array.Empty<string>(), installed.Select(a => a.Name));
+        var withApps = new OrbGrammar(new[] { "home" }, new[] { "Spotify" }, installed.Select(a => a.Name));
         Check("abre programa instalado pelo nome, sem tomar frase da ilha nem atalho", withApps.Resolve("abrir google chrome")?.Command is { Verb: OrbVerb.App, Arg: "Google Chrome" }
             && withApps.Resolve("abre o chrome")?.Command is { Verb: OrbVerb.App, Arg: "Google Chrome" } && withApps.Resolve("abrir spotify")?.Command is { Verb: OrbVerb.Launch }
             && withApps.Resolve("abrir configurações")?.Command is { Verb: OrbVerb.Settings });
@@ -1733,10 +2012,10 @@ static partial class Program
             && Found("notas") == "n" && Found("photoshop") == null && Found("") == null);
         Check("desinstalador, documento e site ficam fora", !AppCatalog.Usable("Uninstall Foo", "x") && !AppCatalog.Usable("Foo", "https://foo.com") && AppCatalog.Usable("Foo", "foo.exe"));
         Check("só abre seção ligada", Ask("abrir o espelho") is { Verb: OrbVerb.Open, Arg: "mirror" } && Ask("abrir o mixer") == null);
-        Check("atalhos e rotinas pelo nome", Ask("abrir calculadora") is { Verb: OrbVerb.Launch, Arg: "Calculadora" }
-            && Ask("rotina fim do dia") is { Verb: OrbVerb.Routine, Arg: "Fim do dia" } && Ask("abrir c x64") is { Arg: "C++ (x64)" } && Ask("abrir 123") == null);
+        Check("atalhos pelo nome", Ask("abrir calculadora") is { Verb: OrbVerb.Launch, Arg: "Calculadora" }
+            && Ask("rotina fim do dia") == null && Ask("abrir c x64") is { Arg: "C++ (x64)" } && Ask("abrir 123") == null);
         Check("nome do usuário não toma o lugar de uma frase da ilha", Ask("abrir configurações") is { Verb: OrbVerb.Settings });
-        Check("frase fora da lista não é nada", new[] { "", "e aí", "orb", "e aí orb me conta uma piada", "eu acho que o brilho dessa tela está bom", "vai chover" }.All(t => g.Resolve(t) == null));
+        Check("frase fora da lista não é nada", new[] { "", "e aí", "orbital", "orb me conta uma piada", "e aí orb me conta uma piada", "eu acho que o brilho dessa tela está bom", "vai chover" }.All(t => g.Resolve(t) == null));
         Check("números por extenso", OrbGrammar.Words(0) == "zero" && OrbGrammar.Words(21) == "vinte e um" && OrbGrammar.Words(100) == "cem" && OrbGrammar.Words(120) == "cento e vinte");
         var lines = g.Lines();
         Check("toda linha enviada ao Windows é entendida de volta, sem repetir", lines.Except(OrbGrammar.Others).Concat(OrbGrammar.CallLines).All(l => g.Resolve(l) != null) && lines.Concat(OrbGrammar.CallLines).Distinct().Count() == lines.Count + OrbGrammar.CallLines.Count(), $"{lines.Count} linhas");
@@ -1799,11 +2078,59 @@ static partial class Program
         Check("nem um incerto comprido demais para ser só o chamado", !orb.Awake);
         orb = Fresh();
         orb.HearAsync("e aí orb", Low, 800).GetAwaiter().GetResult();
-        Check("um chamado incerto, sozinho, não acorda", !orb.Awake);
+        Check("sem a regra do chamado, um incerto sozinho não acorda", !orb.Awake);
         orb.HearAsync("e aí orb", Low, 800).GetAwaiter().GetResult();
         Check("chamar de novo em seguida acorda, com escuta breve", orb is { Awake: true, Attentive: true, Brief: true, Reply.Title: "Me chamou?" });
         orb.Turn();
         Check("e fecha calado se ninguém falar", orb is { Awake: false, Mood: OrbMood.None, Reply.Title: "", Turns.Count: 0 });
+        orb = Fresh(); orb.Filtered = true;
+        orb.HearAsync("e aí orb", Low, 100).GetAwaiter().GetResult(); orb.HearAsync("e aí orb", Low, 4000).GetAwaiter().GetResult(); orb.HearAsync("e aí orb", Rejected, 800).GetAwaiter().GetResult();
+        Check("com a regra, estalo, fala comprida e rejeitado continuam sem acordar", !orb.Awake);
+        orb.HearAsync("e aí orb", Low, 1000).GetAwaiter().GetResult();
+        Check("nem com a regra um chamado incerto sozinho acorda", !orb.Awake);
+        orb.HearAsync("e aí orb", Low, 1000).GetAwaiter().GetResult();
+        Check("repetido, acorda perguntando", orb is { Awake: true, Attentive: true, Brief: true, Reply.Title: "Me chamou?" } && done.Count == 0);
+        orb = Fresh(); orb.Filtered = true;
+        for (int i = 0; i < 2; i++) orb.HearAsync("e aí orb diminuir o brilho", Low, 2000).GetAwaiter().GetResult();
+        Check("incerto com pedido junto nunca acorda, nem repetido", !orb.Awake && done.Count == 0);
+        const Windows.Media.SpeechRecognition.SpeechRecognitionConfidence Medium = Windows.Media.SpeechRecognition.SpeechRecognitionConfidence.Medium;
+        orb = Fresh();
+        orb.HearAsync("e aí orb", Medium, 2800).GetAwaiter().GetResult();
+        Check("um chamado comprido demais, sem certeza alta, não acorda sozinho", !orb.Awake);
+        orb.HearAsync("e aí orb", Medium, 1200).GetAwaiter().GetResult();
+        Check("e o de duração normal acorda no primeiro", orb.Awake && orb.Reply.Title == "Pode falar");
+        orb = Fresh(); orb.Loudness = () => .015;
+        orb.HearAsync("e aí orb", Medium, 1200).GetAwaiter().GetResult();
+        for (int i = 0; i < 3; i++) orb.HearAsync("e aí orb", Low, 1000).GetAwaiter().GetResult();
+        Check("uma conversa longe não acorda, nem repetida", !orb.Awake);
+        orb.HearAsync("e aí orb", Windows.Media.SpeechRecognition.SpeechRecognitionConfidence.High, 900).GetAwaiter().GetResult();
+        Check("mas um chamado baixinho e bem claro acorda", orb.Awake);
+        orb = Fresh(); orb.Loudness = () => .04;
+        orb.HearAsync("e aí orb", Medium, 1200).GetAwaiter().GetResult();
+        Check("no volume de quem fala com o notebook, acorda no primeiro", orb.Awake);
+        orb = Fresh(); orb.Loudness = () => double.NaN;
+        orb.HearAsync("e aí orb", Medium, 1200).GetAwaiter().GetResult();
+        Check("e sem medidor de volume também", orb.Awake);
+        // Só o nome.
+        orb = Fresh(); orb.HearAsync("orb", Medium, 650).GetAwaiter().GetResult();
+        Check("só o nome acorda no primeiro", orb.Awake && orb.Reply.Title == "Pode falar");
+        orb = Fresh(); orb.HearAsync("orb", Medium, 1800).GetAwaiter().GetResult();
+        Check("o nome comprido demais é conversa ou música", !orb.Awake);
+        for (int i = 0; i < 4; i++) { orb.HearAsync("órbi", Low, 700).GetAwaiter().GetResult(); orb.HearAsync("orb", Medium, 1800).GetAwaiter().GetResult(); }
+        Check("e nome incerto não acorda nem repetido", !orb.Awake);
+        orb.Loudness = () => .015; orb.HearAsync("orb", Medium, 650).GetAwaiter().GetResult();
+        Check("nem dito longe", !orb.Awake);
+        orb = Fresh(); orb.HearAsync("orb diminuir o brilho", Medium, 1700).GetAwaiter().GetResult();
+        Check("nome e pedido numa fala só, sem certeza, pergunta antes", orb.Awake && orb.Reply.Title.StartsWith("Foi ", StringComparison.Ordinal), orb.Reply.Title);
+        {
+            // A lição ensina "E aí, Orb": quem a fez não pode ouvir "Me chamou?" toda vez que diz só o nome.
+            orb = Fresh(); var voice = new CallProfile(); for (int i = 0; i < 6; i++) voice.Taught.Add(new float[100 * CallPrint.Dims]); orb.Ear.Profile = voice;
+            Check("a voz de mentira conta como ensinada", orb.Knows);
+            orb.HearAsync("orb", Medium, 650).GetAwaiter().GetResult();
+            Check("com a voz ensinada, só o nome também acorda sem perguntar", orb.Awake && orb.Reply.Title == "Pode falar", orb.Reply.Title);
+        }
+        var rule = System.Xml.Linq.XDocument.Parse(OrbGrammar.CallRules);
+        Check("a regra do chamado é válida, tem todos os jeitos e a saída para o resto", OrbGrammar.CallLines.All(c => rule.Descendants().Any(d => d.Name.LocalName == "item" && d.Value == c)) && rule.Descendants().Count(d => (string?)d.Attribute("special") == "GARBAGE") == 1);
         orb = Fresh();
         Hear("e aí orb");
         Check("o chamado deixa o Orb atendendo", orb.Awake && orb.Reply.Title == "Pode falar");
@@ -1988,11 +2315,11 @@ static partial class Program
         Check("nome repetido não é escolhido pela ilha", WhatsApp.Find(people, "Ana").Count == 2 && WhatsApp.Find(people, "").Count == 0 && WhatsApp.Find(people, "Pedro").Count == 0);
         Check("contatos vão e voltam do campo de texto", WhatsApp.Parse(" Maria Silva | 11 91234-5678 \r\n\n|123\nSó Nome") is [{ Name: "Maria Silva", Phone: "11 91234-5678" }, { Name: "Só Nome", Phone: "" }]
             && WhatsApp.Parse(WhatsApp.Lines(people)).Count == 4);
-        var g = new OrbGrammar(Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), people: WhatsApp.Spoken(people));
+        var g = new OrbGrammar(Array.Empty<string>(), Array.Empty<string>(), people: WhatsApp.Spoken(people));
         Check("o Orb entende para quem é", g.Resolve("e aí orb mensagem para a maria silva") is { Called: true, Command: { Verb: OrbVerb.Message, Arg: "maria silva" } }
             && g.Resolve("mandar mensagem pra ana")?.Command is { Verb: OrbVerb.Message, Arg: "ana" } && g.Resolve("mandar mensagem no whatsapp")?.Command is { Verb: OrbVerb.Message, Arg: "" });
         Check("a IA preenche o texto, no limite", OrbBrain.Command("mensagem", "{\"para\":\"Maria\",\"texto\":\"Chego às 8.\"}", new Dictionary<string, string>()) is { Verb: OrbVerb.Message, Arg: "Maria", Text: "Chego às 8." }
-            && OrbBrain.Command("mensagem", "{\"texto\":\"" + new string('a', 1900) + "\"}", new Dictionary<string, string>()) is { Arg: "", Text.Length: WhatsApp.MaxText });
+            && OrbBrain.Command("mensagem", "{\"texto\":\"" + new string('a', 1900) + "\"}", new Dictionary<string, string>()) is { Arg: "", Text.Length: 1900 });
         using (var ask = JsonDocument.Parse(OrbBrain.AskBody(OrbBrain.Groq, "oi", null, Array.Empty<string>(), DateTime.Now)))
             Check("os contatos não vão para a IA", !ask.RootElement.GetRawText().Contains("Maria"));
 
@@ -2043,7 +2370,8 @@ static partial class Program
         var result = new WhatsAppFound(WhatsAppPick.Sent, Array.Empty<string>(), "Pedro Souza");
         WhatsApp.Launch = opened.Add;
         WhatsApp.Installed = () => true;
-        WhatsApp.Search = (name, exact, _, open, token) => { asked.Add((name, exact)); open(); return Task.FromResult(token.IsCancellationRequested ? new(WhatsAppPick.Cancelled, Array.Empty<string>()) : result); };
+        TaskCompletionSource? hold = null;
+        WhatsApp.Search = async (name, exact, _, open, token) => { asked.Add((name, exact)); open(); if (hold != null) await hold.Task; return token.IsCancellationRequested ? new(WhatsAppPick.Cancelled, Array.Empty<string>()) : result; };
         OrbService.Grace = TimeSpan.Zero;
         var orb = new OrbService { Ai = () => new OrbAi(new FakeAi()) };
         string ia = Settings.Current.OrbAi;
@@ -2102,19 +2430,30 @@ static partial class Program
             Write("manda um oi pra Maria");
             Check("com o número guardado, sobra abrir a conversa pronta", opened[^1].Contains("phone=5521912345678&text=Oi") && orb.Turns[^1] is { Sent: false, Title: "Conversa com Maria aberta" });
 
-            // Por voz há um tempo para desistir, porque o nome pode ter sido mal ouvido.
+            Svc.Contacts.Replace(new[] { new Contact { Name = "Daniel Souza", Phone = "11 91234-5678" } });
+            result = new(WhatsAppPick.Several, new[] { "Daniel Souza", "Daniel Lima" });
+            int links = opened.Count;
+            Write("manda um oi pro Daniel");
+            Check("com dois Daniéis, o número guardado de um deles não decide: pergunta", orb.Pending is { Options.Count: 2 } && !opened.Skip(links).Any(l => l.Contains("phone=")), $"{orb.Reply} {opened[^1]}");
+            Write("deixa pra lá");
+            asked.Clear(); Write("manda mensagem pra Bia: " + new string('a', 1500));
+            Check("mensagem longa demais é recusada, e não cortada", asked.Count == 0 && orb.Reply.Title == "Mensagem longa demais", orb.Reply.Title);
+            Svc.Contacts.Replace(people);
+
+            // Por voz, só com o sim, porque o nome pode ter sido mal ouvido (o resto em OrbLetterTests).
             result = new(WhatsAppPick.Sent, Array.Empty<string>(), "Ana");
             OrbService.Grace = TimeSpan.FromSeconds(30);
             asked.Clear();
             Svc.Contacts.Replace(new[] { new Contact { Name = "Ana" } });
             var spoken = new OrbCommand(OrbVerb.Message, Arg: "Ana", Text: "Oi");
             var going = orb.SpokenMessageAsync(spoken);
-            Check("por voz, espera antes de mandar", !going.IsCompleted && orb.Sending && orb.Reply.Title.StartsWith("Enviando para Ana em") && asked.Count == 0);
+            Check("por voz, pergunta antes de mandar", going.IsCompleted && !orb.Sending && orb.Reply.Title == "Posso enviar para Ana?" && asked.Count == 0, orb.Reply.ToString());
+            hold = new(); going = orb.ConfirmAsync();
             orb.HearAsync("só isso", global::Windows.Media.SpeechRecognition.SpeechRecognitionConfidence.High).GetAwaiter().GetResult();
             Check("dispensar não cancela a mensagem a caminho", orb.Sending && !going.IsCompleted);
-            orb.Cancel();
+            orb.Cancel(); hold.SetResult(); hold = null;
             for (int i = 0; i < 100 && !going.IsCompleted; i++) { Thread.Sleep(5); System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Background); }
-            Check("cancelar nesse tempo não manda nada", going.IsCompleted && asked.Count == 0 && orb.Reply.Title == "Envio cancelado" && !orb.Busy);
+            Check("cancelar no meio do envio para tudo", going.IsCompleted && orb.Reply.Title == "Envio cancelado" && !orb.Busy, orb.Reply.ToString());
             OrbService.Grace = TimeSpan.Zero;
 
             for (int i = 0; i < 40; i++) Svc.Contacts.Remember("Pessoa " + i);
@@ -2179,15 +2518,35 @@ static partial class Program
         var lesson = new CallLesson();
         var steps = new List<LessonStep>();
         var into = new CallFrames((t, l) => { if (lesson.Push(t, l) is not LessonStep.None and var s) steps.Add(s); });
-        void Teach((double, double, double)[] what, double pitch, double pace, int seed) => into.Push(Talk(what, pitch, pace, seed));
+        void Teach((double, double, double)[] what, double pitch, double pace, int seed) => into.Push(Talk(what, pitch, pace, seed, 1400));
         Teach(call[..1], 120, 1.6, 1);
         Check("um pedaço curto demais não conta como chamado", lesson.Kept == 0 && !steps.Contains(LessonStep.Kept), string.Join(",", steps));
         double[] tones = { 120, 126, 115, 122, 130, 118 }, rates = { 1, 1.08, .94, 1.03, .97, 1.1 };
         for (int i = 0; i < 6; i++) Teach(call, tones[i], rates[i], 10 + i);
         Check("seis chamados aprendidos", lesson.Kept == CallLesson.Calls && lesson.Profile == null, string.Join(",", steps));
+        Teach(call, 121, 1.02, 40);
+        Check("o chamado no lugar da outra frase não passa para a próxima", steps[^1] == LessonStep.Call && lesson.Told == 0, string.Join(",", steps));
         foreach (var other in others) Teach(other, 121, 1, 30);
         Check("e as outras frases encerram a lição", steps[^1] == LessonStep.Done && lesson.Profile != null, string.Join(",", steps));
         if (lesson.Profile is not { } p) return;
+        // O Windows entendeu o chamado: vale mesmo quando a voz saiu diferente. E quem insiste não fica preso.
+        CallLesson Learned() { var l = new CallLesson(); var f = new CallFrames((t, v) => l.Push(t, v)); for (int i = 0; i < 6; i++) f.Push(Talk(call, tones[i], rates[i], 10 + i, 1400)); return l; }
+        var told = Learned();
+        var said = new List<LessonStep>();
+        for (int i = 0; i < 3; i++) new CallFrames((t, v) => { if (told.Speaking) told.Called(); if (told.Push(t, v) is not LessonStep.None and var s) said.Add(s); }).Push(Talk(others[2], 121, 1, 30, 1400));
+        Check("o que o Windows entende como o chamado também não passa, e na terceira segue", said.SequenceEqual(new[] { LessonStep.Call, LessonStep.Call, LessonStep.Kept }), string.Join(",", said));
+        // Uma pessoa que varia muito: a lição acaba nos chamados, sem pedir as outras frases.
+        var loose = new CallLesson();
+        var ends = new List<LessonStep>();
+        var vary = new Random(8);
+        var hum = new CallFrames((t, v) => { if (loose.Push(t, v) is not LessonStep.None and var s) ends.Add(s); });
+        for (int i = 0; i < 12 && loose.Profile == null; i++) hum.Push(Talk(Enumerable.Range(0, 5).Select(_ => (300.0 + vary.Next(500), 900.0 + vary.Next(1500), 160.0)).ToArray(), 120, 1, 50 + i, 1400));
+        Check("chamados diferentes demais encerram a lição logo, e ela não serve", ends[^1] == LessonStep.Done && loose.Told == 0 && loose.Profile is { Steady: false } && ends.Count(s => s == LessonStep.Odd) <= 3, string.Join(",", ends));
+        // Seis gravações com chiado, cada uma de um jeito, como saem de um microfone fraco.
+        var hiss = new Random(3);
+        var muddy = new CallProfile { Strict = 2.2, Loose = 2.5 };
+        for (int i = 0; i < 6; i++) muddy.Taught.Add(Enumerable.Range(0, (60 + i * 5) * CallPrint.Dims).Select(_ => (float)(hiss.NextDouble() * 4 - 2)).ToArray());
+        Check("lição boa serve; com gravações que não se parecem, não", p.Steady && !muddy.Steady);
         Check("os limites ficam na faixa segura", p.Strict is >= CallLesson.Least and <= CallLesson.Most && p.Loose >= p.Strict && p.Taught.Count == 6, $"{p.Strict:0.00} / {p.Loose:0.00}");
 
         double Far(byte[] pcm, CallProfile who)
@@ -2204,6 +2563,12 @@ static partial class Program
         new Random(5).NextBytes(noise);
         Check("chiado e silêncio também não", Far(noise, p) > p.Strict && Far(new byte[16000 * 2 * 4], p) > p.Strict);
 
+        // Compilado para depurar, o cálculo sai sem otimização e custa umas vinte vezes mais: o limite vale para o que se publica.
+#if DEBUG
+        const bool Slow = true;
+#else
+        const bool Slow = false;
+#endif
         // Com "Escutar sempre" esta conta roda o dia inteiro. Medida em tempo do processador por segundo de som.
         double Cost(byte[] pcm)
         {
@@ -2215,7 +2580,7 @@ static partial class Program
         var chatter = Enumerable.Range(0, 14).SelectMany(i => Talk(others[i % 3], 112 + i, 1, 60 + i, 60)).ToArray();
         double calm = Cost(new byte[16000 * 2 * 15]), busy = Cost(chatter);
         Console.WriteLine($"       escuta: {calm:0.00}% de um núcleo na sala quieta, {busy:0.00}% com conversa ao fundo");
-        Check("ouvir o dia inteiro quase não gasta: sala quieta e conversa ao fundo", calm < 1 && busy < 6, $"{calm:0.00}% e {busy:0.00}% de um núcleo");
+        Check("ouvir o dia inteiro quase não gasta: sala quieta e conversa ao fundo", calm < 1 && (busy < 6 || Slow), $"{calm:0.00}% e {busy:0.00}% de um núcleo");
 
         var back = CallProfile.Load(p.Save());
         Check("a voz guardada volta igual", back != null && back.Taught.Count == 6 && Math.Abs(back.Strict - p.Strict) < 1e-6 && Math.Abs(back.Loose - p.Loose) < 1e-6 && Math.Abs(Far(Talk(call, 124, 1.05, 90), back) - again) < 1e-3);
@@ -2246,6 +2611,21 @@ static partial class Program
             orb.Rest();
             for (int i = 0; i < 3; i++) orb.HearAsync("e aí orb", Low, 800).GetAwaiter().GetResult();
             Check("e o incerto não vale nem repetido", !orb.Awake);
+            // Com a regra que separa o chamado da conversa, quem fala claro nunca fica sem resposta, mas o Orb pergunta antes.
+            orb.Filtered = true;
+            orb.HearAsync("e aí orb", High, 800).GetAwaiter().GetResult();
+            Check("chamado claro numa voz diferente da ensinada: pergunta", orb is { Awake: true, Brief: true, Reply.Title: "Me chamou?" }, orb.Reply.Title);
+            orb.Rest();
+            orb.HearAsync("e aí orb abaixar volume", High, 1600).GetAwaiter().GetResult();
+            Check("e com um pedido junto, não faz nada sem o sim", orb.Awake && orb.Reply.Title.StartsWith("Foi ") && orb.Heard == "", orb.Reply.Title);
+            orb.Rest();
+            orb.HearAsync("e aí orb", Low, 800).GetAwaiter().GetResult();
+            Check("incerto e numa voz diferente continua ignorado", !orb.Awake);
+            orb.Filtered = false;
+            orb.Ear.Profile = muddy;
+            orb.HearAsync("e aí orb", High, 800).GetAwaiter().GetResult();
+            Check("com uma lição que não serviu, atende no primeiro chamado", orb.Awake && orb.Muddled && !orb.Knows);
+            orb.Rest();
         }
         finally { Settings.DataDir = previous; try { Directory.Delete(dir, true); } catch { } }
     }
@@ -2320,7 +2700,7 @@ static partial class Program
         Fresh(); said("pausa tudo, e já"); for (int i = 0; i < 9; i++) web.Calls(("musica", pause));
         speak();
         Check("IA que repete a mesma ação não a faz duas vezes", done.Count == 1 && web.Asked.Count == 3);
-        Fresh(); said("bota um timer de 5 segundos"); web.Calls(("timer", "{\"segundos\":5}")); speak();
+        Fresh(); said("me ajuda a contar cinco segundos"); web.Calls(("timer", "{\"segundos\":5}")); speak();
         Check("pedido simples não paga outra pergunta", web.Asked.Count == 2 && done.Count == 1);
         var run = orb.Execute;
         orb.Execute = c => { done.Add(c); return c.Verb == OrbVerb.Pause ? throw new InvalidOperationException("de propósito") : Task.FromResult(("Volume em 40%", "")); };
@@ -2333,10 +2713,10 @@ static partial class Program
         orb.WriteAsync("manda mensagem pra Ana dizendo oi e pause o vídeo").GetAwaiter().GetResult();
         Check("outro pedido atrás de uma mensagem não vai escrito nela, e é feito mesmo se faltar o nome", web.Asked.Count == 3 && orb.Pending is { Who: "", Text: not "" } && done is [{ Verb: OrbVerb.App }], orb.Reply + " " + string.Join(",", done));
         Fresh(); orb.NewChat();
-        var g = new OrbGrammar(new[] { "mirror" }, Array.Empty<string>(), new[] { "sair" }, new[] { "Spotify", "Google Chrome" });
+        var g = new OrbGrammar(new[] { "mirror" }, Array.Empty<string>(), new[] { "Spotify", "Google Chrome" });
         string All(string text) => g.ResolveAll(text) is { } all ? string.Join(",", all.Select(c => c.Verb + (c.To?.ToString() ?? "") + c.Arg)) : "nada";
         Check("a lista separa os pedidos de uma frase", All("Pause o vídeo e abra o Spotify.") == "Pause,AppSpotify" && All("e aí Orb, pausar o vídeo, abrir o Chrome e depois silenciar") == "Pause,AppGoogle Chrome,Mute"
-            && All("por favor, abra o espelho") == "Openmirror" && All("inicie rotina sair e também pule o vídeo") == "Routinesair,Next", All("Pause o vídeo e abra o Spotify.") + " / " + All("e aí Orb, pausar o vídeo, abrir o Chrome e depois silenciar") + " / " + All("inicie rotina sair e também pule o vídeo"));
+            && All("por favor, abra o espelho") == "Openmirror", All("Pause o vídeo e abra o Spotify.") + " / " + All("e aí Orb, pausar o vídeo, abrir o Chrome e depois silenciar"));
         Check("o \"e\" de um número não separa", All("timer de um minuto e meio e brilho em vinte e cinco por cento") == "Timer90,Brightness25", All("timer de um minuto e meio e brilho em vinte e cinco por cento"));
         Check("com um pedaço desconhecido, nada é feito pela metade", new[] { "pause o vídeo e faz um café", "pausar o vídeo abrir o spotify agora mesmo", "pausar o vídeo e mais", "pausar o vídeo e deixa pra lá", "", "e" }.All(t => All(t) == "nada"));
         Check("verbos de quem escreve valem para um pedido só", g.Resolve("pause o vídeo")?.Command.Verb == OrbVerb.Pause && g.Resolve("abra o spotify")?.Command is { Verb: OrbVerb.App } && g.Resolve("abra a porta") == null);
@@ -2364,7 +2744,7 @@ static partial class Program
         Check("endereço da IA: https, ou http só neste PC", OrbBrain.Address("https://api.openai.com/v1/") == "https://api.openai.com/v1" && OrbBrain.Address("http://localhost:11434/v1") == "http://localhost:11434/v1"
             && OrbBrain.Address("http://exemplo.com/v1") == null && OrbBrain.Address("https://a:b@exemplo.com") == null && OrbBrain.Address("file:///c:/x") == null && OrbBrain.Address("lixo") == null);
         using (var ask = JsonDocument.Parse(OrbBrain.AskBody(OrbBrain.Groq, "oi", null, new[] { "Espelho" }, DateTime.Now)))
-            Check("o pedido leva só a fala, as regras e as ações", ask.RootElement.GetProperty("messages").GetArrayLength() == 2 && ask.RootElement.GetProperty("tools").GetArrayLength() == 13);
+            Check("o pedido leva só a fala, as regras e as ações", ask.RootElement.GetProperty("messages").GetArrayLength() == 2 && ask.RootElement.GetProperty("tools").GetArrayLength() == 14);
 
         bool Heard(params (double Level, int Ms)[] parts) { var gate = new SpeechGate(); foreach (var (level, ms) in parts) for (int t = 0; t < ms; t += 50) gate.Push(level, 50); return gate.Ended; }
         Check("a fala termina no silêncio", Heard((.003, 500), (.1, 1200), (.003, 1850)) && !Heard((.003, 500), (.1, 1200), (.003, 1500)));
@@ -2379,6 +2759,7 @@ static partial class Program
         var s = Settings.Current;
         var before = (s.OrbAi, s.OrbAiUrl, s.OrbAiModel, s.OrbAiVoice);
         Directory.CreateDirectory(dir);
+        var programs = AppCatalog.Fixture([]);      // os deste PC, se outro teste os leu, responderiam no lugar da IA
         Settings.DataDir = dir;
         try
         {
@@ -2410,9 +2791,20 @@ static partial class Program
             Check("fala que está na lista é atendida por ela, sem perguntar à IA", web.Asked.Count == 1 && web.Asked[0].Url.EndsWith("/audio/transcriptions") && web.Asked[0].Key == "Bearer chave-de-teste"
                 && done is [{ Verb: OrbVerb.Brightness, By: -20 }] && orb.Reply.Title == "fiz Brightness" && !orb.Thinking);
             done.Clear(); web.Asked.Clear();
-            Said("bota um timer de 5 segundos aí"); web.Calls(("timer", "{\"segundos\":5}"));
+            Said("bota um timer de 5 segundos aí");
             Speak();
-            Check("pedido livre vira ação", done is [{ Verb: OrbVerb.Timer, To: 5 }] && orb.Heard.StartsWith("bota um timer") && orb.Awake && web.Asked.Count == 2);
+            Check("dito do seu jeito, é entendido no PC, sem perguntar à IA", done is [{ Verb: OrbVerb.Timer, To: 5 }] && orb.Heard.StartsWith("bota um timer") && web.Asked.Count == 1 && orb.Reply.Title == "fiz Timer" && !orb.Thinking, orb.Reply.ToString());
+            done.Clear(); web.Asked.Clear();
+            Said("aumenta o volume e o brilho"); Speak();
+            Check("e dois pedidos numa fala também", done is [{ Verb: OrbVerb.Volume, By: > 0 }, { Verb: OrbVerb.Brightness, By: > 0 }] && web.Asked.Count == 1, string.Join(",", done));
+            done.Clear(); web.Asked.Clear();
+            Said("bota um timer de 5 segundos aí"); web.Says(OrbBrain.NotMine);
+            orb.AskAsync(null, wav, null, true).GetAwaiter().GetResult();
+            Check("sem o chamado pode ser a TV: quem julga é a IA", done.Count == 0 && web.Asked.Count == 2, string.Join(",", done));
+            done.Clear(); web.Asked.Clear(); web.Replies.Clear();
+            Said("me ajuda a contar cinco segundos"); web.Calls(("timer", "{\"segundos\":5}"));
+            Speak();
+            Check("pedido livre vira ação", done is [{ Verb: OrbVerb.Timer, To: 5 }] && orb.Heard.StartsWith("me ajuda") && orb.Awake && web.Asked.Count == 2);
             done.Clear();
             Said("quem foi santos dumont"); web.Says("Inventor brasileiro, pioneiro da aviação.");
             Speak();
@@ -2521,6 +2913,7 @@ static partial class Program
         finally
         {
             Settings.DataDir = previous;
+            AppCatalog.Fixture(programs);
             (s.OrbAi, s.OrbAiUrl, s.OrbAiModel, s.OrbAiVoice) = before;
             Directory.Delete(dir, true);
         }
@@ -2579,7 +2972,8 @@ static partial class Program
                     Read = _ => broken != null ? Task.FromException<IReadOnlyList<WindowsNotice>>(broken) : Task.FromResult<IReadOnlyList<WindowsNotice>>(shown.ToList()),
                     Muted = () => muted,
                     Icon = (app, _) => { icons.Add(app); return Task.FromResult<ImageSource?>(face); },
-                    Photo = id => { photos.Add(id); return Task.FromResult<ImageSource?>(face); }
+                    Photo = id => { photos.Add(id); return Task.FromResult<ImageSource?>(face); },
+                    Key = id => Task.FromResult(id == 41 || id == 42 ? "mesma" : "k" + id)      // nunca o banco de avisos real
                 }
             };
             void Poll() => service.PollAsync().GetAwaiter().GetResult();
@@ -2600,12 +2994,23 @@ static partial class Program
             Check("só a mensagem do WhatsApp dá para responder", mine[1] is { Source: "WhatsApp", Title: "Marina Costa", Text: "Oi! Tudo bem?", Reply: "Marina Costa" } && mine[0] is { Source: "Outro", Reply: "" });
             Check("a foto vem só na mensagem do WhatsApp", photos.SequenceEqual(new uint[] { 2 }) && mine[1].Photo?.Result == face && mine[0].Photo == null);
             Check("cada aviso leva o ícone do aplicativo dele", icons.SequenceEqual(new[] { WhatsApp.AppId, "Outro.App" }) && mine.All(m => m.Icon?.Result == face));
+            Check("cada aviso guarda o aplicativo que o mandou", mine[1].AppId == WhatsApp.AppId && mine[0].AppId == "Outro.App");
             settings.NotificationPreview = false;
             shown.Add(Notice(4, WhatsApp.AppId, "WhatsApp", "Marina Costa", "Segredo"));
             Poll();
             Check("com o conteúdo oculto, ainda dá para responder sem mostrar quem é nem o texto", Hub.Inbox[0] is { Title: "WhatsApp", Text: "Nova notificação", Reply: "Marina Costa" });
             Check("e a foto, que diria quem é, nem é procurada", Hub.Inbox[0].Photo == null && photos.Count == 1);
             settings.NotificationPreview = true;
+            int before = Hub.Inbox.Count;
+            shown.Add(Notice(41, WhatsApp.AppId, "WhatsApp", "Reenvio", "Vlw"));
+            Poll();
+            int once = Hub.Inbox.Count;
+            shown.RemoveAll(n => n.Id == 41);
+            shown.Add(Notice(42, WhatsApp.AppId, "WhatsApp", "Reenvio", "Vlw"));
+            Poll();
+            Check("a mensagem reenviada com outro número não entra de novo", Hub.Inbox.Count == once && once == before + 1, $"{Hub.Inbox.Count - before}");
+            Hub.RemoveInboxItem(Hub.Inbox[0]);
+            shown.RemoveAll(n => n.Id == 42);
             settings.ReplyWhatsApp = false;
             shown.Add(Notice(5, WhatsApp.AppId, "WhatsApp", "Marina Costa", "Oi"));
             Poll();
@@ -2815,12 +3220,12 @@ static partial class Program
         double asking = card.Tall;
         Check("a mensagem vira conversa e o balão cresce", chat is { Visibility: Visibility.Visible, Stage: ReplyStage.Ask } && asking > BannerCard.High + ChatCard.Row
             && card.Children.OfType<StackPanel>().All(p => p.Visibility == Visibility.Collapsed));
-        Press("Não"); Press("Sim, responder");
+        Press("Ignorar"); Press("Responder");
         Check("os dois botões respondem", said.SequenceEqual(new[] { "não", "sim" }));
         said.Clear();
         chat.Show(ReplyStage.Write, "", false); Lay();
         var go = Named("Enviar");
-        Check("o Sim deu lugar ao botão redondo de enviar", Math.Abs(go.ActualWidth - ChatCard.Row) < .5 && chat.Box.IsHitTestVisible && !chat.HasText && Named("Não").Visibility == Visibility.Collapsed);
+        Check("o Sim deu lugar ao botão redondo de enviar", Math.Abs(go.ActualWidth - ChatCard.Row) < .5 && chat.Box.IsHitTestVisible && !chat.HasText && Named("Ignorar").Visibility == Visibility.Collapsed);
         chat.Box.Text = "Oi"; Lay();
         double narrow = chat.Box.ActualWidth;
         chat.Box.Text = "Oi, tudo bem com você hoje?"; Lay();
@@ -2929,7 +3334,7 @@ static partial class Program
         {
             WhatsApp.Installed = () => true;
             WhatsApp.Launch = opened.Add;
-            WhatsApp.ToNumber = (_, open, _) => { open(); return Task.FromResult(false); };
+            WhatsApp.ToNumber = (_, open, _) => { open(); return Task.FromResult(WhatsAppPick.Opened); };
             WhatsApp.Search = (_, _, _, _, _) => Task.FromResult(new WhatsAppFound(WhatsAppPick.None, Array.Empty<string>()));
             var (found, _, _) = WhatsApp.SendAsync("+55 11 91234-5678", "Oi", null, default).GetAwaiter().GetResult();
             Check("número fora da agenda abre a conversa com o texto pronto", found.Pick == WhatsAppPick.Opened && opened is [var link] && link.Contains("phone=5511912345678"), string.Join(" ", opened));
@@ -2951,6 +3356,11 @@ static partial class Program
             IslandWindow.PickLive(true, false, false) == IslandWindow.Live.Agenda
             && IslandWindow.PickLive(false, false, false) == IslandWindow.Live.None);
         Check("timeline sem sessão retorna posição e duração zero", MediaService.ReadTimeline(null, true) == (0.0, 0.0, false));
+        var told = new DateTimeOffset(2026, 3, 1, 10, 0, 0, TimeSpan.Zero);
+        Check("tocando, a posição anda desde o último aviso do player", MediaService.Since(told, told.AddSeconds(12)) == TimeSpan.FromSeconds(12));
+        Check("player que nunca avisou a posição não vira séculos de música", MediaService.Since(new DateTimeOffset(1601, 1, 1, 0, 0, 0, TimeSpan.Zero), told) == TimeSpan.Zero
+            && MediaService.Since(default, told) == TimeSpan.Zero);
+        Check("relógio do PC atrasado não faz a música voltar", MediaService.Since(told.AddSeconds(30), told) == TimeSpan.Zero);
         var now = DateTime.Now;
         var timeout = TimeSpan.FromSeconds(30);
         Check("reprodução sem novos eventos não caracteriza falha de mídia", !MediaService.NeedsRestart(true, false, null, now.AddHours(3), timeout));
@@ -3081,6 +3491,320 @@ static partial class Program
             !AmbienceService.NeedsTick(null, false, 0, false));
         Check("Som ligado sem saída (fone caiu) mantém o tick para reabrir",
             AmbienceService.NeedsTick(null, false, 1, false));
+
+        int minutes = Settings.Current.AmbienceFadeMinutes;
+        try
+        {
+            var sound = new AmbienceService();
+            sound.Fixture("rain");
+            sound.FadeMinutes = 30;
+            void Expire() { sound.FadeAt = DateTime.Now.AddSeconds(-1); sound.Tick(); }
+            Expire();
+            Check("chegou a hora, o som começa a sumir", sound.Fading);
+            sound.Toggle("fire");
+            sound.Tick();
+            Check("ligar outro som durante a despedida recomeça a contagem", !sound.Fading && sound.SecondsToFade > 1700);
+            Expire();
+            sound.FadeMinutes = 60;
+            sound.Tick();
+            Check("escolher outro tempo durante a despedida também", !sound.Fading && sound.SecondsToFade > 3500);
+            Expire();
+            sound.StopAll();
+            sound.Tick();
+            Check("parar tudo durante a despedida não deixa resto", !sound.Fading && sound.SecondsToFade == null && sound.Playing.Count == 0);
+        }
+        finally { Settings.Current.AmbienceFadeMinutes = minutes; }
+
+        var mix = new AmbienceMixer { FadeTarget = 0 };
+        var heard = new float[AmbLayer.Fs * 2];
+        for (int i = 0; i < 13; i++) mix.Read(heard, 0, heard.Length);
+        Check("a despedida leva doze segundos", mix.FadeDone);
+        mix.FadeTarget = 1;
+        mix.Read(heard, 0, heard.Length); mix.Read(heard, 0, heard.Length);
+        Check("e a volta, menos de dois", mix.Fade == 1);
+        mix.FadeTarget = 0; mix.Read(heard, 0, heard.Length);
+        mix.FadeTarget = 1; mix.Rewind();
+        Check("reabrir a saída não herda o volume da última despedida", mix.Fade == 1);
+    }
+
+    /// <summary>Cópias grandes e parecidas: nada some do histórico nem volta cortado.</summary>
+    static void ClipboardContentTests()
+    {
+        BitmapSource Picture(int dot)
+        {
+            var pixels = new byte[300 * 200 * 4];
+            if (dot >= 0) pixels[dot] = 255;
+            var b = BitmapSource.Create(300, 200, 96, 96, PixelFormats.Bgra32, null, pixels, 1200);
+            b.Freeze();
+            return b;
+        }
+        Check("duas imagens iguais são a mesma cópia", ClipboardService.SameImage(Picture(-1), Picture(-1)));
+        Check("um ponto diferente no fim já é outra imagem", !ClipboardService.SameImage(Picture(-1), Picture(300 * 200 * 4 - 4))
+            && !ClipboardService.SameImage(Picture(-1), Picture(100 * 1200 + 600)));
+        var service = new ClipboardService();
+        for (int i = 0; i < 7; i++) service.Items.Add(new ClipItem { Text = new string((char)('a' + i), ClipboardService.MaxText) });
+        service.Trim();
+        Check("textos enormes não se acumulam: ficam os mais novos, inteiros", service.Items.Count == 5 && service.Items[0].Text[0] == 'a' && service.Items.All(i => i.Text.Length == ClipboardService.MaxText));
+        Check("o cartão usa só o começo", service.Items[0].Head.Length == 2000 && service.Items[0].Preview.Length == 2000);
+    }
+
+    /// <summary>A barra ainda segura a tela de antes da releitura: o valor vai para a de agora.</summary>
+    static void ScreenIdentityTests()
+    {
+        var before = new DisplayDevice { Key = "AOC\\1" };
+        var after = new DisplayDevice { Key = "aoc\\1" };
+        var other = new DisplayDevice { Key = "LG\\2" };
+        Check("a tela relida é encontrada pela chave", DisplayDevice.Now(new[] { other, after }, before) == after && DisplayDevice.Now(new[] { other, before }, before) == before);
+        Check("reler as mesmas telas não troca a barra que está na mão", DisplayDevice.SameScreens(new[] { after, other }, new[] { before, other })
+            && !DisplayDevice.SameScreens(new[] { other, after }, new[] { before, other }) && !DisplayDevice.SameScreens(new[] { after }, new[] { before, other })
+            && !DisplayDevice.SameScreens(new[] { new DisplayDevice() }, new[] { new DisplayDevice() }));
+        Check("tela desligada ou sem chave não vira outra", DisplayDevice.Now(new[] { other }, before) == null
+            && DisplayDevice.Now(new[] { new DisplayDevice() }, new DisplayDevice()) == null);
+    }
+
+    /// <summary>Apagar uma tarefa tem volta, como nas Notas; cliques seguidos na lixeira apagam uma só.</summary>
+    static void TaskUndoTests()
+    {
+        Console.WriteLine("tarefas: apagar e desfazer");
+        if (Application.Current == null) _ = new Application();
+        bool ephemeral = Settings.Ephemeral, banner = Settings.Current.BannerEnabled;
+        string old = Settings.DataDir, dir = TempDir(); Directory.CreateDirectory(dir);
+        const string mark = "Tarefa do teste de desfazer";
+        void Rest(double ms)
+        {
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            var wait = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+            wait.Tick += (_, _) => { wait.Stop(); frame.Continue = false; };
+            wait.Start(); System.Windows.Threading.Dispatcher.PushFrame(frame);
+        }
+        var tasks = Svc.Tasks;
+        var kept = tasks.Items.ToList();
+        try
+        {
+            // No disco: apagada, ela não está mais no arquivo, e fechar com a oferta à vista não a traz nem estraga as outras.
+            Settings.DataDir = dir; Settings.Ephemeral = false; Settings.Current.BannerEnabled = false;
+            var store = new TasksStore();
+            var due = DateTime.Now.AddMinutes(-5);
+            store.Add("antes", 1); store.Add(mark, 0, TaskRepeat.Monthly, due, 31); store.Add("depois", 2);
+            var task = store.Items[1]; task.Done = true; task.PreviousRemindAt = due.AddDays(-1);
+            string whole = JsonSerializer.Serialize(task, Settings.JsonOpt);
+            List<TaskItem> Disk() { Settings.FlushAll(); return new JsonStore<List<TaskItem>>("tasks").Data; }
+            store.Remove(task);
+            Check("fechar com o Desfazer à vista: a tarefa fica apagada e as outras continuam", store.Gone == 1 && Disk().Select(t => t.Text).SequenceEqual(new[] { "antes", "depois" }) && new TasksStore().Gone == 0);
+            int Alerts() => Hub.Inbox.Count(i => i.Source == "Tarefas" && i.Text == mark);
+            store.CheckDue(DateTime.Now);
+            Check("lembrete de tarefa apagada não dispara", Alerts() == 0);
+            Check("desfazer devolve texto, prioridade, data, repetição e estado, no mesmo lugar", store.Restore() == task && store.Items.IndexOf(task) == 1
+                && JsonSerializer.Serialize(Disk()[1], Settings.JsonOpt) == whole && store.Gone == 0);
+            store.CheckDue(DateTime.Now); store.CheckDue(DateTime.Now);
+            Check("a tarefa que voltou avisa de novo, uma vez", Alerts() == 1);
+            store.Remove(new TaskItem { Text = "de fora" });
+            Check("tarefa que não está na lista não oferece volta", store.Gone == 0 && store.Restore() == null && store.Items.Count == 3);
+
+            Settings.Ephemeral = true;
+            tasks.Items.Clear(); tasks.Forget();
+            foreach (string text in new[] { "a", "b", "c", "d" }) tasks.Items.Add(new TaskItem { Text = text, Created = due.AddSeconds(tasks.Items.Count) });
+            var all = tasks.Items.ToList();
+            string Left() => string.Concat(tasks.Items.Select(t => t.Text));
+            var view = new TasksView();
+            void Lay() { view.View.Measure(new Size(620, 180)); view.View.Arrange(new Rect(0, 0, 620, 180)); view.View.UpdateLayout(); }
+            view.Shown(); Lay();
+            Check("sem nada apagado não há o que desfazer", !view.Offering);
+            static IEnumerable<System.Windows.Controls.Button> Buttons(DependencyObject at) => LogicalTreeHelper.GetChildren(at).OfType<DependencyObject>().SelectMany(c => c is System.Windows.Controls.Button b ? new[] { b } : Buttons(c));
+            // O botão da primeira linha, como o dedo que não saiu do lugar.
+            void Bin() { Lay(); Buttons(view.View).First(b => Equals(b.ToolTip, "Excluir")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); }
+            Bin(); Bin(); Bin();
+            Check("três cliques rápidos apagam só a primeira", Left() == "bcd" && view.Offering && view.Offer == "Tarefa apagada", Left());
+            int pause = System.Windows.Forms.SystemInformation.DoubleClickTime + 60;
+            Rest(pause); Bin(); Rest(pause); Bin();
+            Check("com calma, cada clique apaga uma", Left() == "d" && view.Offer == "3 tarefas apagadas", Left() + " " + view.Offer);
+            view.Undo(); view.Undo();
+            Check("desfazer traz da última para a primeira", Left() == "bcd" && view.Offering, Left());
+            view.Undo(); view.Undo();
+            Check("e recupera todas, na ordem de antes", tasks.Items.SequenceEqual(all) && !view.Offering);
+
+            Rest(pause); Bin(); view.Hidden();
+            view = new TasksView(); view.Shown();
+            Check("trocar de aba logo depois não perde a volta da tarefa", view.Offering);
+            view.Hidden(); tasks.GoneAt = DateTime.Now.AddMinutes(-3); view.Shown();
+            Check("a oferta não reaparece muito tempo depois", !view.Offering && tasks.Restore() == null);
+            view._undoTimer.Interval = TimeSpan.FromMilliseconds(60);
+            Bin(); bool offered = view.Offering; Rest(500);
+            Check("passado o tempo, a oferta some e a tarefa continua apagada", offered && !view.Offering && Left() == "cd", Left());
+            view.Hidden();
+        }
+        finally
+        {
+            foreach (var item in Hub.Inbox.Where(i => i.Source == "Tarefas" && i.Text == mark).ToList()) Hub.Inbox.Remove(item);
+            tasks.Items.Clear(); tasks.Items.AddRange(kept); tasks.Forget();
+            Settings.Ephemeral = ephemeral; Settings.DataDir = old; Settings.Current.BannerEnabled = banner;
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
+    }
+
+    /// <summary>Apagar uma nota tem volta por alguns segundos: ela retorna inteira e ao lugar dela.</summary>
+    static void NoteUndoTests()
+    {
+        Console.WriteLine("notas: apagar e desfazer");
+        bool ephemeral = Settings.Ephemeral;
+        Settings.Ephemeral = true;
+        var notes = Svc.Notes;
+        var kept = notes.Items.ToList();
+        try
+        {
+            Note Put(string text) { var n = notes.Add(); n.Text = text; return n; }
+            notes.Items.Clear(); notes.Forget();
+            Note c = Put("c"), b = Put("b"), a = Put("a");
+            notes.Remove(b);
+            Check("a nota apagada sai da lista, que é o que vai para o arquivo", notes.Items.SequenceEqual(new[] { a, c }) && notes.Gone == 1);
+            Check("desfazer a devolve ao mesmo lugar", notes.Restore() == b && notes.Items.SequenceEqual(new[] { a, b, c }) && notes.Gone == 0);
+            notes.Remove(a); notes.Remove(b);
+            Check("duas apagadas voltam da última para a primeira", notes.Gone == 2 && notes.Restore() == b && notes.Restore() == a && notes.Items.SequenceEqual(new[] { a, b, c }));
+            notes.Remove(new Note { Text = "de fora" });
+            notes.Remove(notes.Add());
+            Check("nota vazia ou que não está na lista não oferece volta", notes.Gone == 0 && notes.Restore() == null && notes.Items.Count == 3);
+
+            var view = new NotesView();
+            void Lay(double w) { view.View.Measure(new Size(w, 180)); view.View.Arrange(new Rect(0, 0, w, 180)); view.View.UpdateLayout(); }
+            Lay(620);
+            view.Shown();
+            Check("sem nada apagado não há o que desfazer na tela", !view.Offering && view.FormatInSight);
+            view.Delete(); Lay(620);
+            Check("apagar abre a nota seguinte e oferece a volta ao lado da formatação", view.Offering && view.FormatInSight && view.Reading == "b");
+            Lay(400);
+            Check("na ilha estreita só a oferta fica à vista", view.Offering && !view.FormatInSight);
+            view.Undo(); Lay(400);
+            Check("desfazer reabre a nota e devolve a formatação", !view.Offering && view.FormatInSight && view.Reading == "a" && notes.Items.SequenceEqual(new[] { a, b, c }));
+
+            view.Delete(); view.Hidden();
+            var again = new NotesView(); again.Shown();
+            Check("trocar de aba logo depois não perde a volta", again.Offering);
+            again.Hidden(); notes.GoneAt = DateTime.Now.AddMinutes(-3); again.Shown();
+            Check("mas ela não reaparece muito tempo depois", !again.Offering && notes.Gone == 0 && notes.Restore() == null);
+            again._undoTimer.Interval = TimeSpan.FromMilliseconds(60);
+            again.Delete();
+            bool offered = again.Offering;
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            var wait = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+            wait.Tick += (_, _) => { wait.Stop(); frame.Continue = false; };
+            wait.Start();
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+            again._undoTimer.Interval = TimeSpan.FromSeconds(8);
+            Check("passado o tempo, a oferta some sozinha e nada volta", offered && !again.Offering && notes.Restore() == null);
+
+            // Busca, lista e título.
+            Note market = Put("Lista de compras\nCafé e pão"), island = Put("Ideias para a ilha\nTestar o mixer");
+            var find = new NotesView();
+            find.View.Measure(new Size(620, 180)); find.View.Arrange(new Rect(0, 0, 620, 180));
+            Check("a primeira linha da nota aparece como título", find.TitleInSight > 19 && find.Reading.StartsWith("Ideias para a ilha", StringComparison.Ordinal));
+            Check("abrir a nota não a altera nem a salva", island.Rich == null && island.Text == "Ideias para a ilha\nTestar o mixer");
+            var below = find.TypeBelowTitle("oi");
+            Check("Enter no título começa uma linha comum, e o título continua", below.Size < 13 && below.Weight == FontWeights.Normal && below.Title > 19 && find.Reading.Replace("\r", "").StartsWith("Ideias para a ilha\noi\nTestar", StringComparison.Ordinal), $"{below} {find.Reading}");
+            find.SaveNow();
+            var back = new NotesView();
+            Check("salva e reabre igual, com o título e o texto", NoteXaml.Safe(island.Rich!) && back.TitleInSight > 19 && back.Reading == find.Reading, back.Reading);
+            find.Search(true);
+            Check("a lupa abre a lista com todas as notas", find.ListInSight && find.Found().Count() == notes.Items.Count);
+            find.Query = "CAFE lista";
+            Check("acha pelo texto, sem acento nem maiúscula, com todas as palavras", find.Found().SequenceEqual(new[] { market }));
+            notes.Items[0].Text += " 🎉"; find.Query = "🎉";
+            Check("só um emoji na busca acha a nota que o tem, e meio emoji não quebra", find.Found().SequenceEqual(new[] { notes.Items[0] }));
+            find.Query = "\uD83C"; _ = find.Found().Count();
+            find.Query = "cafe mixer";
+            Check("palavras de notas diferentes não acham nenhuma", !find.Found().Any());
+            find.Search(false);
+            Check("fechar a busca devolve a lista como estava", !find.ListInSight && find.Found().Count() == notes.Items.Count);
+            find.ToggleList(); find.Search(true); find.Search(false);
+            Check("e se ela estava aberta, continua", find.ListInSight);
+            find.Search(true); find.ToggleList();
+            Check("ocultar a lista também fecha a busca", !find.ListInSight && !find.Wide);
+            var run = Put(new string('a', 200)); find.NewNote(); find = new NotesView();
+            Check("texto corrido não vira título", (notes.Items[0] == run ? find : null)?.TitleInSight is not > 19);
+            notes.Items.Clear(); notes.Items.Add(c); notes.Forget(); again = new NotesView(); again.Shown();
+
+            Check("sobrou uma nota", notes.Items.SequenceEqual(new[] { c }));
+            again.Delete();
+            Check("apagar a única deixa uma folha em branco", notes.Items.Count == 1 && notes.Items[0].Blank && again.Reading == "");
+            again.Undo();
+            Check("desfazer tira a folha em branco", notes.Items.SequenceEqual(new[] { c }) && again.Reading == "c");
+            again.Delete(); notes.Items[0].Text = "escrita depois"; again.Undo();
+            Check("se já escreveram nela, ficam as duas", notes.Items.Count == 2 && notes.Items[0] == c);
+            again.Hidden();
+        }
+        finally
+        {
+            notes.Forget(); notes.Items.Clear(); notes.Items.AddRange(kept);
+            Settings.Ephemeral = ephemeral;
+        }
+    }
+
+    /// <summary>Um calendário que não responde continua na agenda; o que foi removido sai.</summary>
+    static void CalendarSourceTests()
+    {
+        var (from, to) = CalendarService.Span(new DateTime(2026, 12, 29));
+        Check("a agenda externa cobre o mês passado inteiro e meio ano à frente", from == new DateTime(2026, 10, 25) && to > new DateTime(2027, 6, 20));
+        Check("link apagado some; servidor fora do ar, não",
+            CalendarService.LinkGone(new HttpRequestException("x", null, System.Net.HttpStatusCode.NotFound))
+            && !CalendarService.LinkGone(new HttpRequestException("x", null, System.Net.HttpStatusCode.ServiceUnavailable))
+            && !CalendarService.LinkGone(new HttpRequestException("sem rede")) && !CalendarService.LinkGone(new TaskCanceledException()));
+
+        string previous = Settings.DataDir, dir = TempDir();
+        bool ephemeral = Settings.Ephemeral;
+        var urls = Settings.Current.IcsUrls;
+        Directory.CreateDirectory(dir);
+        var server = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        server.Start();
+        string answer = "";
+        var serving = Task.Run(async () =>
+        {
+            while (true)
+            {
+                using var peer = await server.AcceptTcpClientAsync();
+                var stream = peer.GetStream();
+                var seen = new byte[4096];
+                _ = await stream.ReadAsync(seen);
+                await stream.WriteAsync(Encoding.UTF8.GetBytes(answer));
+            }
+        });
+        try
+        {
+            Settings.DataDir = dir;
+            Settings.Ephemeral = false;
+            string day = DateTime.Now.AddDays(-10).ToString("yyyyMMdd"), body = Ics($"BEGIN:VEVENT\r\nUID:p\r\nSUMMARY:Passado\r\nDTSTART:{day}T090000\r\nDTEND:{day}T100000\r\nEND:VEVENT\r\n");
+            string Reply(string code, string text) => $"HTTP/1.1 {code}\r\nContent-Type: text/calendar\r\nContent-Length: {Encoding.UTF8.GetByteCount(text)}\r\nConnection: close\r\n\r\n{text}";
+            string link = $"http://127.0.0.1:{((System.Net.IPEndPoint)server.LocalEndpoint).Port}/a.ics";
+            Settings.Current.IcsUrls = new() { link };
+            var calendar = new CalendarService();
+            void Load()
+            {
+                var work = calendar.RefreshIcsAsync();
+                var frame = new System.Windows.Threading.DispatcherFrame();
+                _ = work.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
+                if (!work.IsCompleted) System.Windows.Threading.Dispatcher.PushFrame(frame);
+            }
+            answer = Reply("200 OK", body);
+            Load();
+            Check("um compromisso de dez dias atrás aparece no dia dele", calendar.ExternalCount == 1 && calendar.Between(DateTime.Today.AddDays(-10), DateTime.Today.AddDays(-9)).Count == 1);
+            answer = Reply("503 Service Unavailable", "");
+            Load();
+            Check("servidor fora do ar não apaga a agenda", calendar.ExternalCount == 1);
+            answer = Reply("404 Not Found", "");
+            Load();
+            Check("link apagado tira os eventos dele", calendar.ExternalCount == 0);
+            answer = Reply("200 OK", body);
+            Load();
+            Settings.Current.IcsUrls = new();
+            Load();
+            Check("calendário removido sai na hora", calendar.ExternalCount == 0);
+        }
+        finally
+        {
+            server.Stop();
+            Settings.Current.IcsUrls = urls;
+            Settings.DataDir = previous;
+            Settings.Ephemeral = ephemeral;
+            Directory.Delete(dir, true);
+        }
     }
 
     static void PollingPageTests()
@@ -3153,6 +3877,39 @@ static partial class Program
         Console.WriteLine($"  Câmera 1920x1080: {allocated:N0} bytes alocados em 10 cópias");
         Check("Câmera reutiliza o array nas 10 cópias Full HD", reused);
         Check("10 cópias Full HD alocam menos de um frame", allocated < frameBytes);
+    }
+
+    static void CoverWashTests()
+    {
+        // Listras finas: nítidas no meio, sumidas no desfoque da beirada, e sem moldura preta em volta.
+        const int side = 256, w = 740, h = 320;
+        var px = new byte[side * side * 4];
+        for (int i = 0; i < side * side; i++) { byte v = (byte)(i % side / 4 % 2 == 0 ? 220 : 60); px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = v; }
+        var cover = System.Windows.Media.Imaging.BitmapSource.Create(side, side, 96, 96, PixelFormats.Bgr32, null, px, side * 4);
+        cover.Freeze();
+        var wash = CoverWash.Make(cover, w, h, 44, 56, 40);
+        Check("fundo da Mídia sai na medida pedida e congelado", wash.PixelWidth == w && wash.PixelHeight == h && wash.IsFrozen);
+        var got = new byte[w * h * 4];
+        wash.CopyPixels(got, w * 4, 0);
+        int Jump(int y, int from, int to) => Enumerable.Range(from + 1, to - from - 1).Max(x => Math.Abs(got[(y * w + x) * 4] - got[(y * w + x - 1) * 4]));
+        (int Min, int Max) Row(int y, int from, int to)
+        {
+            var v = Enumerable.Range(from, to - from).Select(x => (int)got[(y * w + x) * 4]).ToArray();
+            return (v.Min(), v.Max());
+        }
+        var mid = Row(h / 2, 300, 440); var top = Row(2, 0, w); var left = Row(h / 2, 0, 40);
+        Check("fundo da Mídia: nítido no meio", mid.Max - mid.Min > 100);
+        Check("fundo da Mídia: desfocado na beirada", Jump(2, 0, w) <= 6 && Jump(h / 2, 0, 40) <= 6 && Jump(h / 2, 300, 440) > 30, $"saltos {Jump(2, 0, w)} e {Jump(h / 2, 0, 40)}");
+        Check("fundo da Mídia: a beirada não fica preta", top.Min > 90 && left.Min > 90);
+        foreach (var (cw, ch) in new[] { (1, 1), (3, 900), (1600, 90) })
+        {
+            var odd = System.Windows.Media.Imaging.BitmapSource.Create(cw, ch, 96, 96, PixelFormats.Bgr32, null, new byte[cw * ch * 4], cw * 4);
+            var made = CoverWash.Make(odd, 548, 288, 44, 56, 40);
+            Check($"fundo da Mídia aceita capa {cw}x{ch}", made.PixelWidth == 548 && made.PixelHeight == 288);
+        }
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < 10; i++) CoverWash.Make(cover, w, h, 44, 56, 40);
+        Console.WriteLine($"fundo da Mídia: {clock.Elapsed.TotalMilliseconds / 10:0.0} ms por capa");
     }
 
     static void HomeMediaTimerTests()
@@ -3243,7 +4000,7 @@ static partial class Program
         Check("trajetória da capa monotônica", Enumerable.Range(35, 271).All(h => Progress(h) <= Progress(h + 1)));
         Check("capa finita com alturas iguais", double.IsFinite(IslandWindow.CoverProgress(35, 35, 35)));
         var app = Application.Current ?? new Application();
-        var previous = (app.ShutdownMode, Settings.Ephemeral, Settings.Current.Animations, CardCatalog.EnsurePage);
+        var previous = (app.ShutdownMode, Settings.Ephemeral, Settings.Current.Animations);
         IslandWindow? win = null;
         try
         {
@@ -3265,7 +4022,7 @@ static partial class Program
         finally
         {
             win?.Close();
-            (app.ShutdownMode, Settings.Ephemeral, Settings.Current.Animations, CardCatalog.EnsurePage) = previous;
+            (app.ShutdownMode, Settings.Ephemeral, Settings.Current.Animations) = previous;
         }
     }
 
@@ -3287,6 +4044,18 @@ static partial class Program
             Width = W, Height = H, ReadOnly = true, ShowThumb = false, Halo = false,
             TrackHeight = 4, Fill = Brushes.White, Snake = true
         };
+        var time = new TzOrbity.PillSlider { Width = W, Height = H, TrackHeight = 4, Snake = true, Scrub = true, KeyStep = .05 };
+        time.Value = .4;
+        var sent = new List<double>();
+        time.Committed += sent.Add;
+        var range = (System.Windows.Automation.Provider.IRangeValueProvider)System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(time).GetPattern(System.Windows.Automation.Peers.PatternInterface.RangeValue);
+        range.SetValue(.7);
+        Check("barra de tempo: o leitor de tela manda ir uma vez", sent is [.7] && time.Value == .7);
+        time.ReadOnly = true;
+        range.SetValue(.2);
+        Check("sem poder mover, nada é enviado e ela sai do teclado", sent.Count == 1 && time.Value == .7 && !time.Focusable && time.Cursor == System.Windows.Input.Cursors.Arrow);
+        time.ReadOnly = false;
+        Check("e volta quando pode", time.Focusable && time.Cursor == System.Windows.Input.Cursors.Hand);
         Check("onda limitada a 30 FPS", Math.Abs(((IFrameSink)slider).MinInterval - 1.0 / 30) < 1e-9);
         var host = new Grid { Width = W, Height = H };
         host.Children.Add(slider);
@@ -3694,21 +4463,22 @@ static partial class Program
     static void PageCacheTests()
     {
         Console.WriteLine("páginas soltas ao recolher");
-        var cached = new[] { "home", "media", "files", "notes", "system", "focus" };
-        var drop = TzOrbity.PageCache.DropOnCollapse(cached, "home", new[] { "focus" }, new[] { "home", "system" });
-        Check("a página aberta fica", !drop.Contains("home"));
-        Check("a página que serve cartão emprestado fica", !drop.Contains("focus"));
-        Check("a página com cartões fica", !drop.Contains("system"));
-        Check("solta as escondidas sem cartões", drop.Count == 3 && drop.Contains("media") && drop.Contains("files") && drop.Contains("notes"),
-            string.Join(",", drop));
-        var none = TzOrbity.PageCache.DropOnCollapse(new[] { "media" }, null, Array.Empty<string>(), Array.Empty<string>());
+        var drop = TzOrbity.PageCache.DropOnCollapse(new[] { "home", "media", "files", "notes" }, "home");
+        Check("a página aberta fica e as escondidas são soltas", drop.SequenceEqual(new[] { "media", "files", "notes" }), string.Join(",", drop));
+        var none = TzOrbity.PageCache.DropOnCollapse(new[] { "media" }, null);
         Check("sem página aberta, solta o que sobrou", none.Count == 1 && none[0] == "media");
-        Check("lista vazia não devolve nada", TzOrbity.PageCache.DropOnCollapse(Array.Empty<string>(), "home", Array.Empty<string>(), Array.Empty<string>()).Count == 0);
-        var kept = TzOrbity.PageCache.DropOnCollapse(new[] { "home", "media", "mirror", "mixer" }, "home",
-            Array.Empty<string>(), Array.Empty<string>(), new[] { "media" });
-        Check("páginas preservadas por estado ficam (keep)",
-            !kept.Contains("home") && !kept.Contains("media") && kept.Count == 2 && kept.Contains("mirror") && kept.Contains("mixer"),
-            string.Join(",", kept));
+        Check("lista vazia não devolve nada", TzOrbity.PageCache.DropOnCollapse(Array.Empty<string>(), "home").Count == 0);
+        var kept = TzOrbity.PageCache.DropOnCollapse(new[] { "home", "media", "mirror", "mixer" }, "home", new[] { "media" });
+        Check("páginas preservadas por estado ficam (keep)", kept.SequenceEqual(new[] { "mirror", "mixer" }), string.Join(",", kept));
+
+        Console.WriteLine("ordem das seções com ocultas no meio");
+        string[] order = { "a", "x", "b", "c", "y", "d" };
+        bool Shown(string id) => id is not ("x" or "y");
+        string Put(string id, int at) => string.Concat(Modules.Place(order, Shown, id, at));
+        Check("mover entre as visíveis deixa as ocultas onde estavam", Put("d", 1) == "adxbcy" && Put("a", 2) == "xbcayd", Put("a", 2));
+        Check("no topo, no fim e além do fim", Put("c", 0) == "caxbyd" && Put("a", 3) == "xbcyda" && Put("a", 99) == "xbcyda", Put("c", 0));
+        Check("no mesmo lugar nada muda", Put("b", 1) == "axbcyd" && Put("d", 9) == "axbcyd", Put("b", 1));
+        Check("seção desconhecida não muda a ordem", Put("z", 0) == "axbcyd" && Put("x", 0) == "axbcyd");
     }
 
     static void ReduceMotion()
@@ -4096,6 +4866,10 @@ static partial class Program
             try
             {
                 Settings.DataDir = dir;
+                for (int i = 0; i < 400; i++) Log.Write("laço");
+                Log.Write("depois do laço");
+                var lines = File.ReadAllLines(Path.Combine(Settings.DataDir, "log.txt"));
+                Check("uma linha repetida sem parar não apaga o registro", lines.Count(l => l.EndsWith("] laço")) == 50 && lines[^1].EndsWith("depois do laço"), $"{lines.Length}");
                 Log.Write("antes da exclusão");
                 Log.SuppressFileWrites(true);
                 Settings.DeleteUserData(dir);
@@ -4388,6 +5162,79 @@ static partial class Program
                 service.DetectedAsync(path, "Capturas de tela", lifetime.Token).IsCompleted);
         }
         finally { Directory.Delete(dir, true); }
+
+        // Abrir o PC sem o pendrive não pode esquecer o que estava nele.
+        TrayFile F(string p) => new() { Path = p };
+        int roots = 0;
+        var (here, away) = FileTrayService.Sort(new[] { F(@"C:\a.txt"), F(@"C:\apagado.txt"), F(@"E:\foto.png"), F(@"E:\outra.png"), F(@"\\casa\fotos\x.png") },
+            p => { if (p.Length < 4) roots++; return p is @"C:\" or @"C:\a.txt"; });
+        Check("bandeja: apagado sai, disco desligado espera", here.Select(f => f.Path).SequenceEqual(new[] { @"C:\a.txt" }) && away.Count == 3 && roots == 2, $"{here.Count} {away.Count} {roots}");
+
+        string old = Settings.DataDir, data = TempDir(), watched = Path.Combine(data, "baixados");
+        bool was = Settings.Ephemeral; var every = FileTrayService.RetryEvery; var s = Settings.Current;
+        var (downloads, folder, shots) = (s.WatchDownloads, s.DownloadsPath, s.WatchScreenshots);
+        Directory.CreateDirectory(data);
+        string gone = Enumerable.Range('D', 23).Select(c => (char)c + @":\").First(r => !Directory.Exists(r)) + "trabalho.docx";
+        FileTrayService? tray = null;
+        try
+        {
+            Settings.DataDir = data; Settings.Ephemeral = false;
+            (s.WatchDownloads, s.DownloadsPath, s.WatchScreenshots) = (true, watched, false);
+            FileTrayService.RetryEvery = TimeSpan.FromMilliseconds(150);
+            File.WriteAllText(Path.Combine(data, "tray.json"), JsonSerializer.Serialize(new[] { F(gone) }, Settings.JsonOpt));
+            tray = new FileTrayService(); tray.Start();
+            string mine = Path.Combine(data, "novo.txt"); File.WriteAllText(mine, "x");
+            tray.Add(mine);
+            Settings.FlushAll();
+            var kept = new JsonStore<List<TrayFile>>("tray").Data;
+            Check("bandeja: guardar outro arquivo não esquece o do disco desligado", tray.Items.Count == 1 && kept.Count == 2 && kept.Any(f => f.Path == gone), string.Join(" ", kept.Select(f => f.Path)));
+            tray.Add(gone); Settings.FlushAll();
+            Check("bandeja: o arquivo do disco que voltou não fica guardado duas vezes", new JsonStore<List<TrayFile>>("tray").Data.Count(f => f.Path == gone) == 1);
+
+            bool Seen(string name) { string p = Path.Combine(watched, name); File.WriteAllText(p, "x"); Pump(4, () => tray.Items.Any(i => i.Path == p)); return tray.Items.Any(i => i.Path == p); }
+            void Pump(double seconds, Func<bool> until)
+            {
+                var frame = new System.Windows.Threading.DispatcherFrame(); var end = DateTime.Now.AddSeconds(seconds);
+                var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
+                t.Tick += (_, _) => { if (until() || DateTime.Now > end) { t.Stop(); frame.Continue = false; } };
+                t.Start(); System.Windows.Threading.Dispatcher.PushFrame(frame);
+            }
+            Directory.CreateDirectory(watched); Pump(.6, () => false);
+            Check("bandeja: a pasta que apareceu depois passa a ser vigiada", Seen("um.pdf"));
+            Directory.Delete(watched, true); Pump(.6, () => false);
+            Directory.CreateDirectory(watched); Pump(.6, () => false);
+            Check("bandeja: a pasta que sumiu e voltou continua vigiada", Seen("dois.pdf"));
+        }
+        finally
+        {
+            tray?.Stop();
+            FileTrayService.RetryEvery = every;
+            (s.WatchDownloads, s.DownloadsPath, s.WatchScreenshots) = (downloads, folder, shots);
+            Settings.Ephemeral = was; Settings.DataDir = old;
+            try { Directory.Delete(data, true); } catch (IOException) { }
+        }
+    }
+
+    /// <summary>Um antivírus segura o arquivo na hora de gravar: a mudança vai ao disco sozinha quando ele solta.</summary>
+    static void WriteRetryTests()
+    {
+        string old = Settings.DataDir, dir = TempDir(); bool was = Settings.Ephemeral; int wait = PendingJsonWrite.RetryMs;
+        Directory.CreateDirectory(dir);
+        try
+        {
+            Settings.DataDir = dir; Settings.Ephemeral = false; PendingJsonWrite.RetryMs = 200;
+            string path = Path.Combine(dir, "ensaio.json");
+            File.WriteAllText(path, "[1]");
+            var write = new PendingJsonWrite(path);
+            using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                lock (Settings.WriteGate) write.Schedule(new[] { 1, 2 }, 1);
+                Thread.Sleep(300);
+            }
+            bool saved = SpinWait.SpinUntil(() => { try { return AtRest.Open(File.ReadAllBytes(path)).AsSpan().IndexOf((byte)'2') >= 0; } catch { return false; } }, 5000);
+            Check("gravação barrada por um instante vai ao disco sozinha", saved);
+        }
+        finally { PendingJsonWrite.RetryMs = wait; Settings.DataDir = old; Settings.Ephemeral = was; try { Directory.Delete(dir, true); } catch (IOException) { } }
     }
 
     static void DownloadMonitorTests()
@@ -4552,7 +5399,7 @@ static partial class Program
             {
                 var (size, gap) = IslandWindow.MiniFit(h, floating);
                 var room = DownloadDot.Room(size, gap);
-                fits &= size is >= 24 and <= 44 && gap >= (floating ? 8 : TzOrbity.HitRegion.Ear(h) + 4) && room.Height > size;
+                fits &= size is >= 24 and <= 50 && gap >= (floating ? 6 : TzOrbity.HitRegion.Ear(h) + 4) && room.Height > size;
                 var one = new DownloadDot();
                 one.Fit(size, gap, false);
                 foreach (var (part, bytes, total, done) in new (double?, long, long, bool)[] { (.42, 0, 1L << 30, false), (.99, 0, 999L << 40, false), (null, 88L << 20, 0, false), (.5, 0, 700L << 20, true) })
@@ -4736,6 +5583,21 @@ static partial class Program
                 Settings.Current.BannerSeconds == 4 && Settings.Current.City == "São Paulo" && !Settings.Current.ManualSize
                 && Settings.Current.ExpandedWidth == 660 && Settings.Current.ExpandedHeight == 240);
 
+            // O que a ilha tem de devolver ao Windows não se perde quando os ajustes são trocados.
+            Settings.Ephemeral = false;
+            Dictionary<string, BannerState> debt = new() { ["App.Um"] = new BannerState(1, "ding.wav"), ["App.Dois"] = new BannerState(null, null) };
+            bool Owes() => Settings.Current.DndMutedPc && Settings.Current.WindowsBannersBefore.Count == 2 && Settings.Current.WindowsBannersBefore["App.Um"] == debt["App.Um"];
+            WriteJson(new AppSettings { BannerSeconds = 17, WindowsBannersBefore = new(debt), DndMutedPc = true });
+            Settings.Load(safe: true);
+            Check("modo seguro volta aos padrões e ainda sabe o que devolver ao Windows", Settings.Current.BannerSeconds == 4 && Owes());
+            Settings.Reset();
+            Check("restaurar padrões também", Settings.Current.BannerSeconds == 4 && Owes());
+            WriteJson(new AppSettings { BannerSeconds = 9 });
+            Settings.Carried = new Settings.Owed(new(debt), true);
+            Settings.Load();
+            Check("e um backup restaurado também", Settings.Current.BannerSeconds == 9 && Owes() && Settings.Carried == null);
+            (Settings.Current.WindowsBannersBefore, Settings.Current.DndMutedPc) = (new(), false);
+
             // Reset: apaga o arquivo e volta aos padrões.
             Settings.Ephemeral = false;
             WriteJson(new AppSettings
@@ -4777,6 +5639,8 @@ static partial class Program
             new SettingEntry("midia", "Mídia e som", "Sons", "Volume", "Volume do som das notificações"),
             new SettingEntry("geral", "Geral", "Inicialização", "Ícone na bandeja", "Perto do relógio", "")
         };
+        Check("paleta: acha sem acento, por palavras soltas, e vazia mostra tudo", SettingsSearch.Has("nao perturbe", "Não Perturbe Notificações")
+            && SettingsSearch.Has("pomodoro iniciar", "Iniciar Pomodoro Foco") && SettingsSearch.Has("", "Qualquer") && !SettingsSearch.Has("nota", "Iniciar Pomodoro"));
         string Titles(string q, int max = 12) => string.Join("|", SettingsSearch.Find(q, all, max).Select(e => e.Title));
         Check("busca ignora acento e maiúsculas", Titles("ANIMACOES") == "Animações" && Titles("ícone") == "Ícone na bandeja" && Titles("icone") == "Ícone na bandeja");
         Check("busca exige todas as palavras", Titles("sons notificacoes") == "Sons das notificações|Volume" && Titles("sons bandeja") == "", Titles("sons notificacoes"));
@@ -4960,6 +5824,8 @@ static partial class Program
             Check("os destaques que apontam para um ajuste o encontram", Changelog.All.SelectMany(r => r.Highlights).Where(h => h.Go.Contains('/'))
                 .All(h => index.Any(e => e.Page == h.Go.Split('/')[0] && e.Title == h.Go.Split('/')[1])));
             Check("índice sem duplicata", repeated.Count == 0, string.Join(", ", repeated));
+            SectionsPage(window, Pump);
+            LightModePage(window, Pump);
             window.SelectPageForShot("notificacoes");
             window.UpdateLayout();
             Pump();
@@ -5138,6 +6004,284 @@ static partial class Program
         finally { Directory.Delete(dir, true); }
     }
 
+    static void AgentViewTests()
+    {
+        Console.WriteLine("agentes de IA: estados e detalhes do pedido");
+        AgentPhase Of(AgentState s, string m = "") => AgentStatus.PhaseOf(s, m);
+        Check("ler e procurar é analisar; editar e rodar é executar",
+            Of(AgentState.Working, "Lendo a.cs") == AgentPhase.Analyzing && Of(AgentState.Working, "Pensando… · App") == AgentPhase.Analyzing
+            && Of(AgentState.Working, "Editando a.cs") == AgentPhase.Running && Of(AgentState.Working, "Trabalhando…") == AgentPhase.Running);
+        Check("erro, espera, conclusão, disponível e offline",
+            Of(AgentState.Idle, "Parou por um erro") == AgentPhase.Error && Of(AgentState.Unavailable) == AgentPhase.Error
+            && Of(AgentState.NeedsInput) == AgentPhase.Waiting && Of(AgentState.Done) == AgentPhase.Done
+            && Of(AgentState.Idle, "Aberto") == AgentPhase.Available && Of(AgentState.Offline) == AgentPhase.Offline);
+
+        string User(string text, string at) => $$$$"""{"type":"user","cwd":"C:\\x\\MeuApp","gitBranch":"main","timestamp":"{{{{at}}}}","message":{"content":"{{{{text}}}}"}}""";
+        string Tool(string id, string msg, string name, string file) => $$$$"""{"type":"assistant","timestamp":"2026-01-01T10:00:05Z","message":{"id":"{{{{msg}}}}","usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":999,"output_tokens":20},"content":[{"type":"tool_use","id":"{{{{id}}}}","name":"{{{{name}}}}","input":{"file_path":"C:\\x\\{{{{file}}}}"}}]}}""";
+        AgentDetail Read(params string[] lines)
+        {
+            var path = Path.GetTempFileName();
+            try { File.WriteAllLines(path, lines); return ClaudeSession.ReadTail(path)!.Value.Detail!; }
+            finally { File.Delete(path); }
+        }
+        var d = Read(User("velho", "2026-01-01T09:00:00Z"), Tool("z", "m0", "Edit", "velho.cs"),
+            User("novo", "2026-01-01T10:00:00Z"), Tool("a", "m1", "Edit", "a.cs"), Tool("b", "m1", "Write", "b.cs"), Tool("c", "m2", "Read", "c.cs"));
+        Check("projeto, branch e começo do pedido", d is { Project: "MeuApp", Branch: "main" } && d.Started == new DateTime(2026, 1, 1, 10, 0, 0, DateTimeKind.Utc), $"{d.Project} {d.Branch} {d.Started:o}");
+        Check("só os arquivos alterados neste pedido", d.Files.SequenceEqual(new[] { "a.cs", "b.cs" }), string.Join(",", d.Files));
+        Check("linhas da mesma mensagem não somam duas vezes, e a leitura de cache fica de fora", d.Tokens == 70, $"{d.Tokens}");
+        Check("as últimas ações vêm em ordem", d.Steps.Select(x => x.Text).SequenceEqual(new[] { "Editando a.cs", "Editando b.cs", "Lendo c.cs" }));
+        Check("sem o começo lido, não inventa o tempo", Read(Tool("a", "m1", "Edit", "a.cs")).Started == null);
+        Check("a duração termina no último passo", d.Last == new DateTime(2026, 1, 1, 10, 0, 5, DateTimeKind.Utc), $"{d.Last:o}");
+        Check("comando local não começa um pedido", Read(User("<local-command-stdout>ok</local-command-stdout>", "2026-01-01T11:00:00Z")).Started == null);
+
+        var settings = Settings.Current;
+        bool banners = settings.BannerEnabled;
+        int shown = 0;
+        Action<InboxItem> count = _ => shown++;
+        var keep = Hub.TakeOver;
+        try
+        {
+            settings.BannerEnabled = true;
+            Hub.Banner += count;
+            int inbox = Hub.Inbox.Count;
+            Hub.TakeOver = it => it.AppId == "agent:codex";
+            Hub.Notify("OpenAI Codex", "Precisa da sua ação", "Teste", true, appId: "agent:codex");
+            Check("quem a mini ilha mostra não vira balão, mas fica no Inbox", shown == 0 && Hub.Inbox.Count == inbox + 1, $"{shown}");
+            Hub.TakeOver = _ => false;
+            Hub.Notify("OpenAI Codex", "Precisa da sua ação", "Teste", true, appId: "agent:codex");
+            Check("sem mini ilha, o balão sai como sempre", shown == 1, $"{shown}");
+            Hub.RemoveInboxItem(Hub.Inbox[0]); Hub.RemoveInboxItem(Hub.Inbox[0]);
+        }
+        finally { Hub.Banner -= count; Hub.TakeOver = keep; settings.BannerEnabled = banners; }
+    }
+
+    static void BrowserSoundTests()
+    {
+        Console.WriteLine("vídeo que o navegador não anuncia");
+        Check("o título do vídeo sai do título da janela",
+            BrowserSound.VideoTitle("AFONSO PADILHA - VOCÊ REAGE - YouTube - Opera") == "AFONSO PADILHA - VOCÊ REAGE"
+            && BrowserSound.VideoTitle("(3) Show ao vivo - YouTube — Mozilla Firefox") == "Show ao vivo"
+            && BrowserSound.VideoTitle("Filme | Netflix - Google Chrome") == "Filme");
+        Check("aba que não é de vídeo não vira título", BrowserSound.VideoTitle("Caixa de entrada - Gmail - Opera") == null && BrowserSound.VideoTitle("YouTube - Opera") == null);
+        var opera = new BrowserSound.Heard("Opera", "", IntPtr.Zero, "x", true);
+        foreach (var (name, id) in new[] { ("Edge", "MSEdge"), ("Chrome", "Chrome"), ("Brave", "Brave"), ("Vivaldi", "Vivaldi.ABC123"), ("Firefox", "Firefox-308046B0AF4A39CB") })
+            Check($"a sessão do {name} é reconhecida como dele", BrowserSound.Same(new(name, "", IntPtr.Zero, "x", true), id) && !BrowserSound.Same(new(name, "", IntPtr.Zero, "x", true), "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"));
+        Check("sessão parada do próprio navegador não impede o pausar; a de outro player, sim", BrowserSound.Same(opera, "OperaSoftware.OperaGXWebBrowser.1797032842")
+            && !BrowserSound.Same(opera, "Spotify.exe") && BrowserSound.Same(opera with { App = "Firefox", AppId = "308046B0AF4A39CB" }, "308046B0AF4A39CB") && !BrowserSound.Same(opera, ""));
+        Check("janela anônima não diz o que toca", BrowserSound.VideoTitle("Vídeo - YouTube — [InPrivate] — Microsoft\u200B Edge") == null
+            && BrowserSound.VideoTitle("Vídeo - YouTube - Google Chrome (Incognito)") == null && BrowserSound.VideoTitle("Vídeo - YouTube — Mozilla Firefox Navegação privativa") == null
+            && BrowserSound.VideoTitle("Private Dancer - YouTube - Opera") == "Private Dancer");
+    }
+
+    // Uma chave por processo: duas rodadas ao mesmo tempo não se atrapalham.
+    static readonly string TestKeys = @"Software\TzOrbityTests" + Environment.ProcessId;
+
+    /// <summary>A desinstalação só desfaz o que é desta instalação.</summary>
+    static void UninstallTests()
+    {
+        Console.WriteLine("desinstalar não deixa rastros");
+        const string root = @"C:\Users\Ana\AppData\Local\TzIsland", mine = root + @"\current\TzOrbity.exe", stub = root + @"\TzOrbity.exe", other = @"C:\Dev\TzOrbity.exe";
+        Check("a instalação é a pasta acima de current", Uninstall.RootOf(root + @"\current\") == root && Uninstall.RootOf(@"C:\Dev\") == @"C:\Dev");
+        Check("pasta vizinha com o mesmo começo não é a instalação", Uninstall.Under(root, mine) && Uninstall.Under(root, stub) && !Uninstall.Under(root, root + @"2\TzOrbity.exe") && !Uninstall.Under(root, null));
+        string dir = Directory.CreateDirectory(TempDir()).FullName;
+        try
+        {
+            const string theirs = """{"model":"x","hooks":{"Stop":[{"hooks":[{"type":"command","command":"meu.cmd"}]}]}}""";
+            foreach (var agent in AgentHooks.Every)
+            {
+                string path = Path.Combine(dir, agent.Id + Guid.NewGuid().ToString("N") + ".json");
+                File.WriteAllText(path, theirs);
+                agent.Set(path, mine);
+                bool on = agent.Connected(path) || File.ReadAllText(path).Contains("TzIsland");
+                string? problem = agent.Forget(path, root);
+                Check($"{agent.Name}: o hook desta instalação sai e o resto fica", on && problem == null && !File.ReadAllText(path).Contains("TzOrbity") && File.ReadAllText(path).Contains("meu.cmd"), File.ReadAllText(path));
+                agent.Set(path, other);
+                string kept = File.ReadAllText(path);
+                agent.Forget(path, root);
+                Check($"{agent.Name}: o de outra cópia do app continua", kept.Contains("Dev") && File.ReadAllText(path) == kept);
+            }
+        }
+        finally { Directory.Delete(dir, true); }
+        Check("o plugin do OpenCode diz de quem é", OpenCodePlugin.Program(OpenCodePlugin.Source(mine)) == mine && OpenCodePlugin.Program("nada") == null);
+        string keys = TestKeys + @"\Desinstalar";
+        try
+        {
+            // Um executável que existe em outra pasta é outra cópia do app.
+            string here = Environment.ProcessPath!, elsewhere = Path.Combine(Environment.SystemDirectory, "notepad.exe");
+            using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(keys)) { k.SetValue("TzOrbity", $"\"{elsewhere}\""); k.SetValue("OrbiTz", $"\"{here}\""); k.SetValue("Outro", "x"); }
+            Autostart.Forget(keys, keys + "2", here);
+            using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(keys)!)
+                Check("início com o Windows: sai o desta instalação, fica o de outra", k.GetValue("OrbiTz") == null && k.GetValue("TzOrbity") != null && k.GetValue("Outro") != null);
+        }
+        finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(TestKeys, false); }
+    }
+
+    static void AgentNoteTests()
+    {
+        Check("agente conectado não manda conectar", new[] { "claude", "codex", "cursor", "opencode" }.All(id => AgentMonitor.NoteFor(id, AgentState.Idle, true).StartsWith("Conectado")
+            && AgentMonitor.NoteFor(id, AgentState.Idle, false).Contains("conecte em Configurações")));
+        Check("agente fechado ou servidor de modelos não ganha explicação", AgentMonitor.NoteFor("codex", AgentState.Offline, false) == "" && AgentMonitor.NoteFor("ollama", AgentState.Idle, false) == "");
+    }
+
+    /// <summary>Respondido no próprio Claude Code, o cartão sai da ilha sem esperar o prazo.</summary>
+    static void AnsweredElsewhereTests()
+    {
+        Console.WriteLine("aprovação: respondida no próprio agente");
+        string dir = TempDir(); Directory.CreateDirectory(dir);
+        string log = Path.Combine(dir, "conversa.jsonl"), name = Approval.PipeName;
+        static string Use(string id, string tool, string input) => $$$"""{"type":"assistant","message":{"content":[{"type":"text","text":"ação"},{"type":"tool_use","id":"{{{id}}}","name":"{{{tool}}}","input":{{{input}}}}]}}""" + "\n";
+        static string Done(string id) => $$$"""{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"{{{id}}}","content":"ok"}]}}""" + "\n";
+        AnsweredElsewhere? Watch(string input, string tool = "Bash", string extra = "", string agent = "claude")
+            => AnsweredElsewhere.For(agent, $$"""{"tool_name":"{{tool}}","transcript_path":{{JsonSerializer.Serialize(log)}},{{extra}}"tool_input":{{input}}}""");
+        const string List = "{\"command\":\"ls\"}", Push = "{\"command\":\"git push\"}";
+        using var stop = new CancellationTokenSource();
+        try
+        {
+            File.WriteAllText(log, "lixo \"tool_use\n" + Use("velho", "Bash", List) + Done("velho") + Use("a", "Bash", List));
+            var w = Watch("{\"command\":\"ls\",\"_extra\":1}")!;
+            Check("sem resultado, o pedido segue aberto, mesmo com um igual já feito antes", !w.Check() && !w.Check());
+            File.AppendAllText(log, Done("outro") + Done("a")[..30]);
+            Check("resultado de outra chamada, ou linha pela metade, não conta", !w.Check());
+            File.AppendAllText(log, Done("a")[30..]);
+            Check("chegou o resultado dele: já foi respondido", w.Check());
+
+            File.WriteAllText(log, Use("a", "Bash", List) + Use("b", "Bash", Push));
+            w = Watch(Push)!;
+            bool open = !w.Check();
+            File.AppendAllText(log, Done("a"));
+            open &= !w.Check();
+            File.AppendAllText(log, Done("b"));
+            Check("duas chamadas juntas: vale a que tem o mesmo comando", open && w.Check());
+
+            File.WriteAllText(log, Use("a", "Bash", List) + Use("b", "Bash", List));
+            w = Watch(List)!; open = !w.Check();
+            File.AppendAllText(log, Done("a"));
+            Check("duas iguais em aberto: na dúvida, o cartão fica", open && !w.Check());
+
+            File.WriteAllText(log, Use("a", "Bash", List));
+            w = Watch(List, extra: "\"tool_use_id\":\"z\",")!; open = !w.Check();
+            File.AppendAllText(log, Done("a")); open &= !w.Check();
+            File.AppendAllText(log, Done("z"));
+            Check("com o número da chamada no pedido, só ele conta", open && w.Check());
+
+            static string DoneAt(string id, DateTime at) => Done(id).Replace("{\"type\":\"user\"", "{\"timestamp\":\"" + at.ToString("yyyy-MM-ddTHH:mm:ss.fffZ") + "\",\"type\":\"user\"");
+            File.WriteAllText(log, Use("velho", "Bash", List) + DoneAt("velho", DateTime.UtcNow.AddMinutes(-3)) + Use("a", "Bash", List) + DoneAt("a", DateTime.UtcNow));
+            w = Watch(List)!;
+            Check("respondido antes da primeira leitura: também conta, depois de conferir", !w.Check() && !w.Check() && w.Check());
+            File.WriteAllText(log, Use("velho", "Bash", List) + DoneAt("velho", DateTime.UtcNow.AddMinutes(-3)));
+            w = Watch(List)!;
+            open = !w.Check() && !w.Check() && !w.Check() && !w.Check();
+            File.WriteAllText(log, Use("velho", "Bash", List) + DoneAt("velho", DateTime.UtcNow));
+            w = Watch(List)!; open &= !w.Check();
+            File.AppendAllText(log, Use("a", "Bash", List));
+            open &= !w.Check() && !w.Check() && !w.Check() && !w.Check();
+            File.AppendAllText(log, DoneAt("a", DateTime.UtcNow));
+            Check("um igual já resolvido antes não derruba o cartão do novo", open && w.Check());
+
+            File.WriteAllText(log, new string('x', 5 << 20) + "\n" + Use("a", "Bash", List));
+            w = Watch(List)!; open = !w.Check();
+            File.AppendAllText(log, Done("a"));
+            Check("conversa enorme é lida só pelo fim", open && w.Check());
+
+            Check("sem o registro da conversa, ou em outro agente, nada muda", Watch(List, agent: "codex") == null
+                && AnsweredElsewhere.For("claude", "{\"tool_name\":\"Bash\",\"tool_input\":{}}") == null && AnsweredElsewhere.For("claude", "{") == null);
+
+            File.WriteAllText(log, Use("a", "Bash", List));
+            Approval.PipeName = "tzorbity-teste-" + Guid.NewGuid().ToString("N");
+            var left = new TaskCompletionSource();
+            Approval.Serve(async (_, gone) =>
+            {
+                try { await Task.Delay(Timeout.Infinite, gone); } catch (OperationCanceledException) { left.TrySetResult(); }
+                return "";
+            }, stop.Token);
+            var request = Approval.Read("claude", $$"""{"tool_name":"Bash","tool_input":{{List}}}""")!;
+            var asking = Task.Run(() => Approval.Ask(request, Watch(List)));
+            bool waited = !asking.Wait(1500);
+            File.AppendAllText(log, Done("a"));
+            Check("respondeu no agente: o hook volta sem decidir e a ilha recolhe o cartão", waited && asking.Wait(3000) && asking.Result == "" && left.Task.Wait(3000));
+        }
+        finally { stop.Cancel(); Approval.PipeName = name; Directory.Delete(dir, true); }
+    }
+
+    static void ApprovalPlaceTests()
+    {
+        Console.WriteLine("o cartão de aprovação fica junto da ilha");
+        var second = new System.Windows.Int32Rect(1920, 0, 2560, 1400);
+        var at = Placement.Beside(second, new System.Windows.Rect(3100, 0, 200, 40), 470, 300, 14);
+        Check("centrado embaixo da ilha, no monitor dela", (at.X, at.Y) == (2965, 54), at.ToString());
+        at = Placement.Beside(second, new System.Windows.Rect(1930, 0, 200, 40), 470, 300, 14);
+        Check("no canto, inteiro na tela", at.X == 1920 && at.Y == 54, at.ToString());
+        at = Placement.Beside(second, new System.Windows.Rect(3100, 1350, 200, 40), 470, 300, 14);
+        Check("com a ilha embaixo, fica em cima dela", at.Y == 1350 - 14 - 300, at.ToString());
+        System.Windows.Rect pill = new(800, 0, 200, 40), card = new(665, 54, 470, 300);
+        Check("vai atrás se a ilha muda de lugar ou abre por cima, e não se ela só encolhe", ApprovalCard.Moved(pill, new(1400, 0, 200, 40), card) && ApprovalCard.Moved(pill, new(500, 0, 800, 200), card)
+            && !ApprovalCard.Moved(new(500, 0, 800, 200), pill, new(665, 214, 470, 300)) && !ApprovalCard.Moved(pill, pill, card));
+    }
+
+    static void ApprovalTests()
+    {
+        Console.WriteLine("aprovar pela ilha");
+        const string bash = """{"tool_name":"Bash","cwd":"C:/x","tool_input":{"command":"rm -rf build\r\necho ok","description":"Limpar","dangerouslyDisableSandbox":true}}""";
+        var r = Approval.Read("claude", bash)!;
+        Check("o pedido mostra o comando inteiro e tudo que muda o que ele faz",
+            r is { Tool: "Bash", Folder: "C:/x", Whole: true } && r.Text.StartsWith("rm -rf build\necho ok") && r.Text.Contains("dangerouslyDisableSandbox: true") && r.Text.Contains("Limpar"), r.Text);
+        Check("invisível e inversão de leitura aparecem pelo código", Approval.Visible("a\u202Eb\rc\0") == "a⟨U+202E⟩b⟨U+000D⟩c⟨U+0000⟩");
+        Check("texto escondido em tags do Unicode também aparece", Approval.Visible("a\U000E0041\u3164b\U000E0101") == "a⟨U+E0041⟩⟨U+3164⟩b⟨U+E0101⟩");
+        Check("emoji e acento continuam como são", Approval.Visible("ação 🙂 ⚠️") == "ação 🙂 ⚠️");
+        Check("grande demais não pode ser aprovado", !Approval.Read("claude", "{\"tool_name\":\"Write\",\"tool_input\":{\"content\":\"" + new string('a', 13000) + "\"}}")!.Whole);
+        Check("pergunta e plano ficam no agente", Approval.Read("claude", """{"tool_name":"AskUserQuestion","tool_input":{"q":"x"}}""") == null
+            && Approval.Read("claude", """{"tool_name":"ExitPlanMode","tool_input":{"plan":"x"}}""") == null);
+        Check("pedido do OpenCode", Approval.Read("opencode", """{"id":"per_1","sessionID":"s","action":"shell","resources":["git push"]}""") is { Tool: "shell", Text: "git push" });
+        const string edit = """{"action":"edit","resources":["a.txt"],"metadata":{"files":[{"file":"a.txt","patch":"Index: a.txt\n=====\n--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-oi\n+olá\n","status":"modified","additions":1,"deletions":1},{"file":"b.txt","patch":"Index: b.txt\n=====\n--- b.txt\n+++ b.txt\n","status":"modified","additions":0,"deletions":0,"mode":"755"}]}}""";
+        string shown = Approval.Read("opencode", edit)!.Text;
+        Check("edição do OpenCode se lê como mudança, sem código", shown == "a.txt\n\na.txt (mudar, +1 −1 linhas)\n@@ -1 +1 @@\n-oi\n+olá\n\nb.txt (mudar, +0 −0 linhas)\nO OpenCode não mostrou o que muda.\nmode: 755", shown);
+        Check("cabeçalho com outro arquivo não é escondido", Approval.Read("opencode", edit.Replace("+++ a.txt", "+++ c.txt"))!.Text.Contains("+++ c.txt"));
+        Check("formato desconhecido aparece cru, inteiro", Approval.Read("opencode", """{"action":"edit","metadata":{"files":[{"path":"x","apaga":true}]}}""")!.Text.Contains("\"apaga\":true")
+            && Caught(() => Approval.Read("opencode", """{"action":"edit","metadata":{"files":[{"file":"x","file":"y","patch":""}]}}""")) is JsonException);
+        Check("sem decisão não se escreve nada", Approval.Output("claude", "") == null && Approval.Output("claude", "sim") == null);
+        Check("permitir e recusar no formato de cada um",
+            Approval.Output("claude", "allow") == """{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"""
+            && Approval.Output("codex", "deny")!.Contains("\"behavior\":\"deny\"")
+            && Approval.Output("opencode", "allow") == """{"decision":"once"}""" && Approval.Output("opencode", "deny") == """{"decision":"reject"}""");
+        Check("Não Perturbe, jogo, módulo desligado ou fila cheia devolvem ao agente",
+            !Approvals.Silent(true, false, false, 0) && Approvals.Silent(false, false, false, 0) && Approvals.Silent(true, true, false, 0)
+            && Approvals.Silent(true, false, true, 0) && Approvals.Silent(true, false, false, 5));
+
+        string name = Approval.PipeName;
+        Approval.PipeName = "tzorbity-teste-" + Guid.NewGuid().ToString("N");
+        using var stop = new CancellationTokenSource();
+        try
+        {
+            Check("com a ilha fechada, volta vazio logo", Approval.Ask(r) == "");
+            var hold = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var seen = new System.Collections.Concurrent.ConcurrentQueue<ApprovalRequest>();
+            Approval.Serve((q, _) => { seen.Enqueue(q); return q.Tool == "Lento" ? hold.Task : Task.FromResult(q.Tool == "Bash" ? "allow" : "deny"); }, stop.Token);
+            var slow = Task.Run(() => Approval.Ask(r with { Tool = "Lento" }));
+            Check("cada pedido tem a sua resposta, e um parado não trava o outro", Approval.Ask(r) == "allow" && Approval.Ask(r with { Tool = "Edit" }) == "deny" && !slow.IsCompleted);
+            hold.SetResult("deny");
+            Check("o que esperava recebe a sua depois", slow.Wait(5000) && slow.Result == "deny" && seen.Any(q => q.Text == r.Text));
+        }
+        finally { stop.Cancel(); Approval.PipeName = name; }
+
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, "{}");
+            const string exe = @"C:\Apps\TzOrbity.exe";
+            AgentHooks.Claude.Set(path, exe);
+            AgentHooks.ClaudeApproval.Set(path, exe);
+            var json = File.ReadAllText(path);
+            Check("o hook de aprovação espera a resposta; os de aviso continuam sem atrasar o agente",
+                AgentHooks.ClaudeApproval.IsConnected(json, _ => true) && AgentHooks.Claude.IsConnected(json, _ => true)
+                && System.Text.RegularExpressions.Regex.Matches(json, "\"async\": true").Count == 2 && json.Contains("--approve"), json);
+            AgentHooks.ClaudeApproval.Set(path, null);
+            json = File.ReadAllText(path);
+            Check("desligar a aprovação deixa os avisos como estavam", !json.Contains("--approve") && AgentHooks.Claude.IsConnected(json, _ => true), json);
+        }
+        finally { File.Delete(path); File.Delete(path + ".tzorbity.bak"); }
+        Check("o plugin do OpenCode aponta para este programa", OpenCodePlugin.Source(@"C:\A B\TzOrbity.exe").Contains("const exe = \"C:\\\\A B\\\\TzOrbity.exe\""));
+    }
+
     static void AgentHooksTests()
     {
         Console.WriteLine("conexão com Codex e Cursor");
@@ -5177,22 +6321,6 @@ static partial class Program
         Check("pedido longo continua como trabalhando enquanto a sessão grava", AgentMonitor.Keep("codex", AgentState.Working, t0, t0.AddMinutes(19), t0.AddMinutes(20))
             && !AgentMonitor.Keep("codex", AgentState.Working, t0, t0.AddMinutes(5), t0.AddMinutes(20)));
         Check("hook do Claude rodado pelo Cursor conta como Cursor", Cli.AgentOf("claude", "3.1") == "cursor" && Cli.AgentOf("claude", null) == "claude" && Cli.AgentOf("codex", "3.1") == "codex");
-
-        string root = TempDir();
-        try
-        {
-            var now = new DateTime(2026, 12, 25, 12, 0, 0, DateTimeKind.Local);
-            var adapter = new CodexAdapter(root);
-            bool none = adapter.LastWrite(now) == null;
-            string day = Path.Combine(root, "2026", "12", "24"); Directory.CreateDirectory(day);
-            string one = Path.Combine(day, "a.jsonl"), two = Path.Combine(day, "b.jsonl");
-            File.WriteAllText(one, ""); File.WriteAllText(two, "");
-            File.SetLastWriteTime(one, now.AddMinutes(-1)); File.SetLastWriteTime(two, now.AddHours(-3));
-            bool single = adapter.LastWrite(now) == now.AddMinutes(-1).ToUniversalTime();
-            File.SetLastWriteTime(two, now.AddMinutes(-2));
-            Check("Codex: hora da sessão ativa, e nada com duas ao mesmo tempo", none && single && adapter.LastWrite(now) == null);
-        }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
 
     static void AtomicFileTests()
@@ -5590,7 +6718,7 @@ static partial class Program
                 ("Clipboard.Json", "[{\"Text\":\"TEXTO LEGADO PRIVADO\"}]"), ("CLIPS/foreign.PNG", "IMAGEM INVÁLIDA"));
             byte[] originalForeign = File.ReadAllBytes(foreign);
             Check("importação completa recusa cofre ilegível de outro perfil", Backup.StageRestore(foreign, target) == 0);
-            Check("recusa completa sugere importação sem fixados", Backup.LastMessage?.Contains("sem fixados", StringComparison.OrdinalIgnoreCase) == true);
+            Check("recusa completa sugere importar e manter os fixados", Backup.LastMessage?.Contains("Importar e manter fixados", StringComparison.OrdinalIgnoreCase) == true);
             Check("recusa completa preserva agendamento anterior e dados locais", PreviousStatePreserved());
 
             void RejectFiltered(string reason, params (string Name, string Content)[] entries)
@@ -5670,6 +6798,12 @@ static partial class Program
             ClipboardService.WaitForImages();
             var saved = JsonSerializer.Deserialize<List<ClipItem>>(Dpapi.Unprotect(File.ReadAllBytes(path)), Settings.JsonOpt);
             Check("índice pendente é regravado após liberar arquivo", saved?.Any(x => x.Text == "novo") == true);
+
+            File.WriteAllBytes(path, Dpapi.Protect(JsonSerializer.SerializeToUtf8Bytes(new[] { new ClipItem { Kind = ClipKind.Image, Pinned = true }, new ClipItem { Text = "fica", Pinned = true } }, Settings.JsonOpt)));
+            var partial = new ClipboardService(); partial.Start();
+            var another = new ClipItem { Text = "outro" };
+            partial.Items.Add(another); partial.TogglePin(another);
+            Check("uma imagem fixada que sumiu do disco não tranca as outras", another.Pinned && partial.Items.Count == 2 && partial.Items.Any(x => x.Text == "fica"));
         }
         finally
         {
@@ -5923,6 +7057,8 @@ static partial class Program
     {
         Console.WriteLine("agenda: recorrência e fuso");
         var weekly = Ics("BEGIN:VEVENT\r\nUID:w1\r\nSUMMARY:Semanal\r\nDTSTART:20260302T090000\r\nDTEND:20260302T100000\r\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR\r\nEND:VEVENT\r\n");
+        Check("texto de convite: barra escapada antes de n não vira quebra de linha", CalendarService.Unescape(@"C:\\notas\, sala\; 2\nfim\Nok") == @"C:\notas, sala; 2 fim ok",
+            CalendarService.Unescape(@"C:\\notas\, sala\; 2\nfim\Nok"));
         var a = CalendarService.ParseIcs(weekly, "t", new DateTime(2026, 3, 2), new DateTime(2026, 3, 9));
         Check("semanal com BYDAY gera 3 ocorrências", a.Count == 3, $"n={a.Count}");
         Check("horário preservado", a.All(e => e.Start.Hour == 9 && e.End.Hour == 10));
@@ -6225,6 +7361,13 @@ static partial class Program
         Check("espera dobra a cada tentativa", Health.Backoff(1).TotalSeconds == 60 && Health.Backoff(2).TotalSeconds == 120 && Health.Backoff(3).TotalSeconds == 240);
         Check("espera tem teto de 15 min", Health.Backoff(9).TotalMinutes == 15);
 
+        // Só os serviços daqui: reiniciar os de verdade ligava o teste ao player aberto neste PC.
+        var all = (List<ServiceWatch>)Health.All; var real = all.ToList(); all.Clear();
+        try { SupervisorSteps(); } finally { all.Clear(); all.AddRange(real); }
+    }
+
+    static void SupervisorSteps()
+    {
         bool broken = false;
         int calls = 0;
         var w = Health.Track("teste", "Serviço de teste", broken: () => broken, restart: () => { calls++; return Task.CompletedTask; });
@@ -6769,8 +7912,22 @@ static partial class Program
         Check("caixa na saída de fone continua caixa; fone da mesma marca continua fone",
             MixerService.IconOf(3, "Edifier (3- High Definition Audio Device)") == "speaker" && MixerService.IconOf(3, "Headset (Edifier W820NB)") == "headphones"
             && MixerService.IconOf(5, "Speakers (HyperX Cloud)") == "headphones");
-        Check("as colunas do mixer se aproximam antes de a fileira andar",
-            MixerPage.SlotFor(370, 2) == 94 && MixerPage.SlotFor(370, 6) == 61 && MixerPage.SlotFor(370, 12) == 54);
+        Check("as linhas do mixer se aproximam antes de a lista rolar",
+            MixerPage.PitchFor(180, 2) == 46 && MixerPage.PitchFor(180, 5) == 36 && MixerPage.PitchFor(180, 12) == 34);
+        Check("o nome do app cede antes da barra", MixerPage.NameFor(400, 80) == 80 && MixerPage.NameFor(250, 300) == 80 && MixerPage.NameFor(900, 400) == 150);
+        Check("barra do mixer: o cursor pega o centro do botão", new[] { 0, .25, .5, 1 }.All(v => Math.Abs(LevelBar.ValueAt(LevelBar.KnobAt(v, 180), 180) - v) < 1e-9)
+            && LevelBar.ValueAt(-20, 180) == 0 && LevelBar.ValueAt(900, 180) == 1 && LevelBar.ValueAt(4, 8) == 0);
+        Check("troca de saída: o arco esvazia no meio e termina cheio", LevelDial.Fullness(0) == 1 && LevelDial.Fullness(LevelDial.Swap / 2) == 0 && LevelDial.Fullness(LevelDial.Swap) == 1);
+        Color Icon(Color c)
+        {
+            var px = new byte[32 * 32 * 4];
+            for (int i = 0; i < px.Length; i += 4) { bool inside = i / 4 % 32 is > 3 and < 28; (px[i], px[i + 1], px[i + 2], px[i + 3]) = inside ? (c.B, c.G, c.R, (byte)255) : ((byte)0, (byte)0, (byte)0, (byte)0); }
+            return MixerService.TintOf(System.Windows.Media.Imaging.BitmapSource.Create(32, 32, 96, 96, PixelFormats.Bgra32, null, px, 128));
+        }
+        var green = Icon(Color.FromRgb(30, 215, 96)); var navy = Icon(Color.FromRgb(20, 20, 90));
+        Check("a cor da barra sai do ícone, e escura clareia", green.G > 200 && green.R < 80 && navy.B > 180 && navy.B > navy.R + 60, $"{green} {navy}");
+        Check("ícone sem cor: cinza claro", new[] { Colors.Black, Colors.White, Color.FromRgb(120, 120, 122) }.All(c => Icon(c) == MixerApp.Plain) && MixerService.TintOf(null) == MixerApp.Plain);
+
         string Short(string name, params string[] others) => MixerPage.ShortName(name, others.Prepend(name));
         Check("nome curto da saída: tipo genérico mostra o modelo",
             Short("Headset (BBH621)") == "BBH621" && MixerService.IconOf(1, "Headset (BBH621)") == "headphones"
@@ -6801,71 +7958,85 @@ static partial class Program
             && ReferenceEquals(MixerService.Accept(mixer.Devices, old, mixer.Version, mixer.Version), old));
     }
 
-    /// <summary>A seção Sistema cabe na menor altura da ilha, com qualquer número de monitores e de aparelhos.</summary>
-    static void SystemPageFits(string? shots = null)
+    /// <summary>A lista de saídas do Mixer, com aparelhos de mentira: a saída do PC não é tocada.</summary>
+    static void MixerOutputTests()
     {
-        Console.WriteLine("Sistema cabe na ilha sem rolar");
+        Console.WriteLine("mixer: lista de saídas");
         if (Application.Current == null) _ = new Application();
-        var screens = Svc.Brightness.Devices.ToList();
-        var linked = Svc.Bluetooth.Devices.ToList();
-        const System.Reflection.BindingFlags Hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        Application.Current!.ShutdownMode = ShutdownMode.OnExplicitShutdown;      // fechar a janela daqui não pode encerrar os outros testes
+        bool animations = Settings.Current.Animations;
+        Settings.Current.Animations = false;
+        var one = new[] { new MixerDevice("1", "Alto-falantes (Senary Audio)", true) };
+        var three = one.Concat(new[] { new MixerDevice("2", "Fones (Galaxy Buds2)", false, "headphones"), new MixerDevice("3", "AOC 27G2", false, "monitor") }).ToArray();
+        var none = Array.Empty<MixerApp>();
+        var apps = new[] { new MixerApp { Key = "x", Name = "Exemplo", Volume = .5f } };
+        void Click(System.Windows.Controls.Button b) { b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); Pump(40); }
+        Window? window = null;
         try
         {
-            // Cada letra é uma tela: B só tem brilho, C também tem contraste.
-            foreach (var (monitors, gadgets) in new[] { ("", 0), ("B", 0), ("C", 1), ("BC", 0), ("BC", 3), ("CC", 3), ("BCC", 2), ("CBCB", 8) })
-            {
-                Svc.Brightness.Devices.Clear(); Svc.Bluetooth.Devices.Clear();
-                for (int i = 0; i < monitors.Length; i++)
-                    Svc.Brightness.Devices.Add(new DisplayDevice { Name = i == 0 ? "Tela interna" : "27G2WG" + i, Key = "m" + i, Max = 100, Cur = 70, HasContrast = monitors[i] == 'C', CMax = 100, CCur = 60 });
-                for (int i = 0; i < gadgets; i++) Svc.Bluetooth.Devices.Add(new BtDevice("d" + i, "Aparelho número " + i, 50, BtKind.Mouse));
-                var page = new SystemPage();
-                page.Relayout(force: true);
-                foreach (var build in new[] { "BuildDisplays", "BuildDevices" }) typeof(SystemPage).GetMethod(build, Hidden)!.Invoke(page, null);
-                void Fit()
-                {
-                    for (int pass = 0; pass < 3; pass++)
-                    {
-                        page.View.Measure(new Size(618, 208)); page.View.Arrange(new Rect(0, 0, 618, 208)); page.View.UpdateLayout();
-                    }
-                }
-                Fit();
-                string name = $"{(monitors.Length == 0 ? "sem telas" : monitors)}, {gadgets} aparelho(s)";
-                Check(name, page.Scroller!.ViewportHeight > 100 && page.Scroller.ScrollableHeight < .5,
-                    $"sobram {page.Scroller.ScrollableHeight:0.#} de {page.Scroller.ViewportHeight:0.#}");
-                if (shots != null) Photo(name);
-                var picker = (Border)typeof(SystemPage).GetField("_screens", Hidden)!.GetValue(page)!;
-                bool wanted = monitors.Sum(c => c == 'C' ? 2 : 1) > 4;
-                Check("  o seletor só aparece quando as telas não cabem juntas", (picker.Parent != null) == wanted);
-                if (!wanted) continue;
-                var spots = new HashSet<double>();
-                for (int i = 0; i < monitors.Length; i++)
-                {
-                    typeof(SystemPage).GetMethod("ShowScreen", Hidden)!.Invoke(page, new object?[] { "m" + i });
-                    Fit();
-                    spots.Add(Math.Round(picker.TranslatePoint(new Point(), page.View).Y, 1));
-                    if (shots != null) Photo($"{name}, tela {i + 1}");
-                }
-                Check("  trocar de tela não tira o seletor do lugar", spots.Count == 1, string.Join(" e ", spots));
+            Svc.Mixer.Fixture(apps, one);
+            var page = new MixerPage();
+            window = new Window { Content = page.View, Width = 660, Height = 260, Left = -20000, Top = -20000, ShowActivated = false, ShowInTaskbar = false, WindowStyle = WindowStyle.None };
+            window.Show(); page.Shown(); Pump(60);
+            var names = page.Menu.Items;
+            Check("com uma saída só a seta aparece e a lista abre com a atual", page.Chevron.Visibility == Visibility.Visible && page.DeviceButton.IsHitTestVisible && !page.KeepOpen);
+            Click(page.DeviceButton);
+            Check("aberta, ela segura a ilha", page.ListOpen && page.KeepOpen && names.Count() == 1);
+            Click(names.First());
+            Check("escolher a que já vale só fecha", !page.ListOpen && Svc.Mixer.DeviceName.Contains("Senary"));
 
-                void Photo(string file)
+            Click(page.DeviceButton);
+            Svc.Mixer.Fixture(apps, three); Svc.Audio.SayOutputs(); Svc.Audio.SayOutputs(); Pump(400);
+            Check("aparelho ligado com a lista aberta: entra na hora, e ela continua aberta", page.ListOpen && names.Count() == 3);
+            int At() => names.ToList().FindIndex(b => b.IsFocused);
+            page.Menu.Step(System.Windows.Input.Key.Home); int first = At(); page.Menu.Step(System.Windows.Input.Key.Up); int last = At(); page.Menu.Step(System.Windows.Input.Key.Down); int round = At(); page.Menu.Step(System.Windows.Input.Key.End); int end = At();
+            Check("setas, Home e End andam na lista e dão a volta", (first, last, round, end) == (0, 2, 0, 2) && !page.Menu.Step(System.Windows.Input.Key.A), $"{first} {last} {round} {end}");
+            Click(names.First(b => b.Uid == "2"));
+            Check("escolher troca a saída e fecha só a lista", !page.ListOpen && Svc.Mixer.DeviceName.Contains("Buds") && Svc.Mixer.Devices.Single(d => d.IsDefault).Id == "2" && Math.Abs(page.Dial.Value - Svc.Mixer.MasterVolume) < .001);
+
+            Svc.Mixer.FailSwitch = true;
+            Click(page.DeviceButton); Click(names.First(b => b.Uid == "3"));
+            Check("troca que falha: a atual continua, com um aviso", Svc.Mixer.DeviceName.Contains("Buds") && Svc.Mixer.Devices.Single(d => d.IsDefault).Id == "2" && page.Said.StartsWith("A troca falhou", StringComparison.Ordinal), page.Said);
+            Svc.Mixer.FailSwitch = false;
+
+            Click(page.DeviceButton); page.CloseList();
+            Check("Esc fecha só a lista", !page.ListOpen && !page.KeepOpen);
+            Click(page.DeviceButton); page.Hidden();
+            Check("sair da página fecha a lista", !page.ListOpen);
+            page.Shown(); Pump(40);
+            Check("e o aviso não fica para a próxima visita", page.Said == "Galaxy Buds2", page.Said);
+            Click(page.DeviceButton);
+            Svc.Mixer.Fixture(none, Array.Empty<MixerDevice>()); Svc.Audio.SayOutputs(); Pump(400);
+            Check("sem nenhuma saída a lista se fecha e a seta some", !page.ListOpen && page.Chevron.Visibility != Visibility.Visible);
+            page.Hidden();
+            Check("clique fora da ilha fecha; com o ponteiro nela ou o teclado na lista, não", MixerPage.Forgotten(false, true, false, TimeSpan.Zero) && MixerPage.Forgotten(false, false, false, TimeSpan.FromSeconds(9))
+                && !MixerPage.Forgotten(true, true, false, TimeSpan.Zero) && !MixerPage.Forgotten(false, false, true, TimeSpan.FromMinutes(1)) && !MixerPage.Forgotten(false, false, false, TimeSpan.FromSeconds(3)));
+
+            // Pelo caminho de verdade: o Esc e as teclas passam primeiro pela ilha.
+            Svc.Mixer.Fixture(apps, three);
+            bool mixerOn = Settings.Current.Modules.TryGetValue("mixer", out bool on) && on;
+            Settings.Current.Modules["mixer"] = true;
+            var island = new IslandWindow { RenderOnly = true, ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+            try
+            {
+                island.Show(); island.ShotPage("mixer"); island.ApplyShotState("expanded"); Pump(200);
+                var live = (MixerPage)island.LivePage!;
+                System.Windows.Input.KeyEventArgs Press(System.Windows.Input.Key key)
                 {
-                    var back = new DrawingVisual();
-                    using (var dc = back.RenderOpen()) dc.DrawRectangle(K.Bg, null, new Rect(0, 0, 618, 208));
-                    var png = new System.Windows.Media.Imaging.RenderTargetBitmap(618, 208, 96, 96, PixelFormats.Pbgra32);
-                    png.Render(back); png.Render(page.View);
-                    var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
-                    encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(png));
-                    Directory.CreateDirectory(shots!);
-                    using var stream = File.Create(Path.Combine(shots!, file + ".png"));
-                    encoder.Save(stream);
+                    var e = new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, PresentationSource.FromVisual(island)!, 0, key) { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent };
+                    island.OnWindowKey(e); Pump(30); return e;
                 }
+                Click(live.DeviceButton);
+                bool opened = live.ListOpen;
+                bool mine = new[] { System.Windows.Input.Key.Tab, System.Windows.Input.Key.Down, System.Windows.Input.Key.Up }.All(k => !Press(k).Handled) && ReferenceEquals(island.LivePage, live);
+                Check("com a lista aberta, Tab e setas não trocam de página", opened && mine && live.ListOpen);
+                Check("o Esc fecha só a lista e continua no Mixer", island.GoHome() && !live.ListOpen && ReferenceEquals(island.LivePage, live));
+                Press(System.Windows.Input.Key.Down);
+                Check("com ela fechada, as setas voltam a trocar de página", !ReferenceEquals(island.LivePage, live));
             }
+            finally { island.Close(); Settings.Current.Modules["mixer"] = mixerOn; }
         }
-        finally
-        {
-            Svc.Brightness.Devices.Clear(); Svc.Brightness.Devices.AddRange(screens);
-            Svc.Bluetooth.Devices.Clear(); Svc.Bluetooth.Devices.AddRange(linked);
-        }
+        finally { Svc.Mixer.FailSwitch = false; window?.Close(); Settings.Current.Animations = animations; }
     }
 
     static void MixerTests()
@@ -7020,6 +8191,11 @@ static partial class Program
         layout.ExpandedWidth = 700;
         layout.ExpandedHeight = 300;
         Check("Início respeita o tamanho manual", IslandWindow.PageSize(layout, "home", 960) == (700d, 300d));
+        layout.ExpandedWidth = 460; layout.ExpandedHeight = 240;
+        Check("no menor tamanho manual o Início e o Orb guardam o piso em que cabem", IslandWindow.PageSize(layout, "home", 960) == (660d, 240d)
+            && IslandWindow.PageSize(layout, "home", 500) == (500d, 240d) && IslandWindow.PageSize(layout, "orb", 960) == (460d, 300d)
+            && IslandWindow.PageSize(layout, "focus", 960) == (460d, 240d));
+        layout.ExpandedWidth = 700; layout.ExpandedHeight = 300;
         Check("Mídia respeita o tamanho manual", IslandWindow.PageSize(layout, "media", 960) == (700d, 300d));
         bool changed = TzOrbity.Placement.FitManualSizes(s, new Int32Rect(0, 0, 400, 300), 1);
         Check("proporcional não é ajustado por este caminho", !changed && s.ExpandedWidth == 900 && s.ExpandedHeight == 520);
@@ -7100,12 +8276,24 @@ static partial class Program
             string Board(int tab) => string.Join(",", HomeBoard.Get(tab));
 
             string Tips(System.Windows.DependencyObject root) => string.Join("|", Walk(root).OfType<System.Windows.Controls.Button>().Select(b => b.ToolTip as string));
-            Check("topo do Início: configurações, fixar e lápis, cada um com a sua dica",
-                Tips(page.View).Contains("Abrir configurações|Fixar ilha aberta|Editar widgets do Início"), Tips(page.View));
+            Check("topo do Início: configurações, fixar, lua e lápis, cada um com a sua dica",
+                Tips(page.View).Contains("Abrir configurações|Fixar ilha aberta|Ligar Não Perturbe\nBotão direito: opções|Ligar modo leve\nDesliga o que mais pesa no computador\nBotão direito: opções|Editar widgets do Início"), Tips(page.View));
+            var top = new AyaHeader("Foco");
+            var moon = Walk(top).OfType<System.Windows.Controls.Button>().Single(b => System.Windows.Automation.AutomationProperties.GetName(b) == "Ligar Não Perturbe");
+            top.Start();
+            moon.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Check("um toque na lua liga o silêncio", Dnd.Active && System.Windows.Automation.AutomationProperties.GetName(moon) == "Desligar Não Perturbe" && moon.Background != Brushes.Transparent, Dnd.Why());
+            Hub.EvaluateDnd();
+            Dnd.On(30);
+            Check("com prazo, a dica da lua diz até quando", moon.ToolTip is string t && t.Contains("Até "), moon.ToolTip as string);
+            moon.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Check("outro toque desliga", !Dnd.Active && !Settings.Current.ManualDnd && System.Windows.Automation.AutomationProperties.GetName(moon) == "Ligar Não Perturbe");
+            top.Stop();
             string plain = Tips(new AyaHeader("Foco"));
             Check("as outras páginas têm a marca e o alfinete, sem o lápis",
                 plain.StartsWith("Abrir configurações|", StringComparison.Ordinal) && !plain.Contains("Editar"), plain);
             Settings.Current.OnlineAsked = false;
+            (Settings.Current.OnlyIslandNotifies, Settings.Current.OnlyIslandAsked) = (false, true);
             Settings.ShowOnline = true;
             Settings.Apply(SettingsChange.Service);
             Check("primeira abertura: a apresentação ocupa o Início e começa por como abrir a ilha",
@@ -7122,7 +8310,6 @@ static partial class Program
             Settings.Current.Modules["orb"] = true;
             Settings.Apply(SettingsChange.Modules);
             page.Tour!.Back();
-            Click("Continuar");
             Check("com o Orb, ele tem um passo", page.Tour!.Step == "orb");
             Click("Voltar");
             Click("Pular");
@@ -7142,6 +8329,37 @@ static partial class Program
             Click("Permitir");
             Check("Permitir liga os três e não pergunta de novo",
                 Named("Permitir").Count == 0 && Settings.Current is { WeatherOn: true, LyricsOn: true, VideoCoversOn: true });
+            void Again(bool online, bool alerts)
+            {
+                (Settings.Current.OnlineAsked, Settings.Current.OnlyIslandAsked, Settings.Current.OnlyIslandNotifies) = (!online, !alerts, false);
+                Settings.Apply(SettingsChange.Service);
+            }
+            Again(online: true, alerts: true);
+            Click("Pular");
+            Check("com as duas perguntas, pular para na primeira", page.Tour?.Step == "avisos" && Named("Nos dois").Count == 1 && Named("Só na ilha").Count == 1);
+            Click("Só na ilha");
+            Check("responder leva à outra pergunta", page.Tour?.Step == "internet" && Settings.Current is { OnlyIslandNotifies: true, OnlyIslandAsked: true, OnlineAsked: false });
+            Click("Permitir");
+            Check("e a última devolve os widgets", page.Tour == null && !Welcome.Pending);
+            Again(online: true, alerts: true);
+            foreach (string at in new[] { "secoes", "orb", "avisos" }) { Click("Continuar"); Check($"continuar passa por {at}", page.Tour?.Step == at); }
+            Settings.Current.Modules["inbox"] = false;
+            page.Tour!.Back(); page.Tour!.Next();
+            Check("sem a seção Notificações, a pergunta dos avisos sai", page.Tour?.Step == "internet" && !Settings.AlertsPending);
+            Settings.Current.Modules["inbox"] = true;
+            Again(online: false, alerts: false);
+            Again(online: false, alerts: true);
+            Check("quem atualiza vê só a pergunta dos avisos", page.Tour?.Step == "avisos" && Named("Pular").Count == 0);
+            Click("Nos dois");
+            Check("nos dois: o Windows continua avisando e a pergunta não volta", page.Tour == null && !Welcome.Pending && Settings.Current is { OnlyIslandNotifies: false, OnlyIslandAsked: true });
+            Settings.Current.OnlyIslandNotifies = true; Settings.Current.OnlyIslandAsked = false;
+            Settings.Apply(SettingsChange.Service);
+            Check("quem já tinha ligado não é perguntado", !Settings.AlertsPending && page.Tour == null);
+            Again(online: true, alerts: false);
+            page.ShowTour();
+            Click("Pular");
+            Click("Permitir");
+            Check("rever antes de responder não prende a tela", page.Tour == null && !Welcome.Pending);
             Settings.ShowOnline = false;
             page.ShowTour();
             Check("rever a apresentação não pergunta de novo", page.Tour is { Step: "abrir" });
@@ -7514,8 +8732,13 @@ static partial class Program
         var build = new DateTime(2026, 12, 14, 13, 20, 0);
         var check = new DateTime(2026, 12, 14, 14, 2, 0);
         var line = TzOrbity.UpdatePlan.DescribeLine("3.8.3", build, check, "Você está na versão mais recente (3.8.3).");
+#if !DEBUG
+        // Na versão pública a linha sai sem a data da build.
+        Check("a linha da versão pública não traz a data da build", line == "Versão instalada: 3.8.3 · última verificação 14/12 às 14:02 — Você está na versão mais recente (3.8.3).", line);
+#else
         Check("a linha traz versão, data da build e da verificação",
             line == "Versão instalada: 3.8.3 · build de 14/12 às 13:20 · última verificação 14/12 às 14:02 — Você está na versão mais recente (3.8.3).", line);
+#endif
         Check("sem build e sem verificação a linha não inventa dado",
             TzOrbity.UpdatePlan.DescribeLine("3.8.3", null, null, "")
             == "Versão instalada: 3.8.3 · ainda não verificada nesta sessão");
@@ -7527,6 +8750,18 @@ static partial class Program
     {
         Console.WriteLine("barra de seções");
         // A cápsula encolhe até o conteúdo: 20 de margem + 3 × 36 de ícone.
+        // O vão entre a ilha e a barra não fecha a ilha: nenhum ponto da travessia pode ficar de fora.
+        foreach (double railH in new[] { 128d, 356d })
+        {
+            var body = new Rect(100, 0, 660, 356);
+            var rail = new Rect(body.Right + 6, (356 - railH) / 2, 48, railH);
+            bool crosses = true;
+            for (double y = rail.Top; y <= rail.Bottom; y += 2)
+                for (double x = body.Right - 40; x <= rail.Left + 20; x += .5) crosses &= TzOrbity.IslandWindow.InGap(new Point(x, y), body, rail);
+            Check($"o vão até a barra de {railH:0} conta como ilha", crosses && TzOrbity.IslandWindow.InGap(new Point(body.Right + 3, 20), body, rail));
+            Check("longe do vão continua sendo fora", !TzOrbity.IslandWindow.InGap(new Point(rail.Right + 3, 178), body, rail)
+                && !TzOrbity.IslandWindow.InGap(new Point(body.Right + 3, 370), body, rail) && !TzOrbity.IslandWindow.InGap(new Point(body.Left - 5, 100), body, rail));
+        }
         Check("poucos módulos encolhem a barra", TzOrbity.IslandWindow.RailHeightFor(3, 356) == 128,
             $"{TzOrbity.IslandWindow.RailHeightFor(3, 356)}");
         Check("dez módulos ocupam a barra inteira", TzOrbity.IslandWindow.RailHeightFor(10, 356) == 356);
@@ -7551,8 +8786,24 @@ static partial class Program
         log.Add(today, 25);
         Check("duas sessões no mesmo dia somam", log.MinutesOn(today) == 50, $"{log.MinutesOn(today)}");
         Check("dia sem sessão conta zero", log.MinutesOn(today.AddDays(1)) == 0);
+        foreach (string half in new[] { "nota \uD83C", "\uDF89 nota", "a\uFFFEb" })
+            Check("meio emoji não derruba as buscas", OrbGrammar.Plain(half).Length > 0 && half.NormalizeAny(System.Text.NormalizationForm.FormD).Contains('\uFFFD'));
+        Check("o texto inteiro não muda", "Ação 🎉".NormalizeAny(System.Text.NormalizationForm.FormC) == "Ação 🎉" && OrbGrammar.Plain("Ação 🎉 já") == "acao ja");
+        var late = new TzOrbity.FocusLog();
+        late.Finish(new DateTime(2026, 12, 15, 0, 10, 0), 25);
+        Check("foco que atravessa a meia-noite: cada dia com os seus minutos, e uma sessão só", late.MinutesOn(today) == 15 && late.MinutesOn(today.AddDays(1)) == 10
+            && late.SessionsOn(today, 25) == 1 && late.SessionsOn(today.AddDays(1), 5) == 0, $"{late.MinutesOn(today)} {late.MinutesOn(today.AddDays(1))}");
+        var dawn = new TzOrbity.FocusLog();
+        dawn.Finish(new DateTime(2026, 12, 15, 0, 0, 20), 25); dawn.Finish(new DateTime(2026, 12, 15, 0, 20, 0), 25); dawn.Finish(new DateTime(2026, 12, 15, 9, 0, 0), 50);
+        Check("acabou em cima da meia-noite é de ontem; de manhã é tudo de hoje", dawn.MinutesOn(today) == 30 && dawn.MinutesOn(today.AddDays(1)) == 70
+            && dawn.SessionsOn(today, 25) == 1 && dawn.SessionsOn(today.AddDays(1), 25) == 2, $"{dawn.MinutesOn(today)} {dawn.MinutesOn(today.AddDays(1))}");
         log.Add(today, -5);
         Check("minuto negativo é ignorado", log.MinutesOn(today) == 50, $"{log.MinutesOn(today)}");
+        Check("as sessões do dia não mudam quando a duração muda", log.SessionsOn(today, 50) == 2 && log.SessionsOn(today.AddDays(1), 25) == 0);
+        var old = new TzOrbity.FocusLog { Days = { [TzOrbity.FocusLog.Key(today)] = 75 } };
+        Check("um dia de antes da contagem usa os minutos, e segue dali", old.SessionsOn(today, 25) == 3);
+        old.Add(today, 25);
+        Check("a sessão seguinte soma uma", old.SessionsOn(today, 25) == 4 && old.MinutesOn(today) == 100);
         var big = new TzOrbity.FocusLog();
         big.Add(today, 5000);
         Check("um dia não passa de 24 h", big.MinutesOn(today) == 24 * 60, $"{big.MinutesOn(today)}");
@@ -7592,6 +8843,9 @@ static partial class Program
         Check("digitar o começo do nome acha o programa", Command("osu") == ShortcutBook.AppsFolder + "osu" && Command("chro") == ShortcutBook.AppsFolder + "chrome");
         Check("sem digitar, a lista vem em ordem e sem arquivos de ajuda", For("").Select(p => p.Label).SequenceEqual(new[] { "Google Chrome", "osu!(lazer)", "Paint" }));
         Check("endereço de site vira atalho com https e nome", For("youtube.com")[0].Item is { Command: "https://youtube.com", Name: "Youtube" } && Command("https://www.x.com/a") == "https://www.x.com/a");
+        Check("sem a Calculadora da Store, abre a clássica; sem nenhuma, avisa", ShortcutBook.Calculator("calc", () => true, _ => true) == "calc"
+            && ShortcutBook.Calculator("calc", () => false, _ => true)!.EndsWith("win32calc.exe") && ShortcutBook.Calculator("calc.exe", () => false, _ => false) == null
+            && ShortcutBook.Calculator("taskmgr", () => false, _ => false) == "taskmgr");
         Check("nome de arquivo não é site", !ShortcutBook.IsSite("jogo.exe") && ShortcutBook.IsSite("github.com/jogo.exe"));
         Check("telas do Windows continuam valendo", Command("ms-settings:display") == "ms-settings:display");
         Check("texto sem resposta não inventa atalho", For("xyzxyz inexistente").Count == 0);
@@ -7692,6 +8946,12 @@ static partial class Program
             round &= Round(640, 145) && Round(500, 110) && Round(900, 240);
         }
         Check("dia e destaque são círculos, alinhados, em meses de quatro a seis semanas", round);
+        var eve = new AgendaView();
+        eve.Turn(new(2026, 12, 31)); eve.Go(new(2026, 12, 31));
+        eve.Turn(new(2027, 1, 1)); bool follows = eve.Chosen == new DateTime(2027, 1, 1);
+        eve.Go(new(2027, 1, 20)); eve.Turn(new(2027, 1, 2)); bool stays = eve.Chosen == new DateTime(2027, 1, 20);
+        eve.Go(new(2027, 1, 2)); eve.Write = "Dentista"; eve.Turn(new(2027, 1, 3)); bool writing = eve.Chosen == new DateTime(2027, 1, 2);
+        Check("virou o dia: quem estava em hoje segue em hoje, e um dia escolhido ou um evento sendo escrito fica", follows && stays && writing, $"{follows} {stays} {writing}");
         Check("evento sem hora vale o dia todo", AgendaView.Compose(day, " Folga ", "") is { AllDay: true, Title: "Folga" } free && free.Start == day && free.End == day.AddDays(1));
         Check("evento com hora dura uma hora, e hora errada não grava", AgendaView.Compose(day, "Dentista", "15:00") is { AllDay: false } at && at.Start == day.AddHours(15) && at.End == day.AddHours(16)
             && AgendaView.Compose(day, "Dentista", "25:00") == null);
@@ -7946,119 +9206,176 @@ static partial class Program
         Check("a água não aloca por quadro", GC.GetAllocatedBytesForCurrentThread() == bytes);
     }
 
-    static void TimerWaveTests()
+    static void BarRunTests()
+    {
+        Console.WriteLine("barras do foco: uma por vez (BarRun)");
+        var run = new BarRun(12);
+        bool single = true, forward = true;
+        // Em todo instante só uma barra está pela metade, e a seguinte está vazia.
+        double Travel(double to, double dt, double limit = 8)
+        {
+            run.To(to, true);
+            double t = 0, last = run.Head;
+            bool up = to > last;
+            while (run.Moving && t < limit)
+            {
+                run.Step(dt);
+                t += dt;
+                forward &= up ? run.Head >= last : run.Head <= last;
+                last = run.Head;
+                int partial = 0;
+                for (int i = 0; i < run.Bars; i++)
+                {
+                    if (run.Fill(i) is > 0 and < 1) partial++;
+                    if (i > 0 && run.Fill(i) > 0 && run.Fill(i - 1) < 1) single = false;
+                }
+                single &= partial <= 1;
+            }
+            return t;
+        }
+        double twelve = Travel(12, 1 / 120d);
+        Check("as doze barras enchem sem pressa, em cerca de três segundos", twelve is > 2.2 and < 3.8 && run.Head == 12, $"{twelve:0.00} s");
+        Travel(3.4, 1 / 60d);
+        Check("ao diminuir, para no lugar certo", run.Head == 3.4 && run.Fill(2) == 1 && Math.Abs(run.Fill(3) - .4) < 1e-9 && run.Fill(4) == 0);
+        run.To(12, true);
+        for (int i = 0; i < 40; i++) run.Step(1 / 120d);
+        Travel(1, 1 / 120d);
+        Check("inverter no meio também chega", run.Head == 1 && !run.Moving);
+        Check("nunca duas barras enchem juntas", single);
+        run.To(0, false); forward = true; Travel(8, 1 / 30d); Travel(2, 1 / 144d);
+        Check("a frente não passa do ponto nem volta", forward);
+        run.To(0, false); run.To(12, true);
+        double last2 = 0, jolt = 0;
+        while (run.Moving) { run.Step(1 / 120d); if (run.Moving) jolt = Math.Max(jolt, Math.Abs(run.Speed - last2)); last2 = run.Speed; }
+        Check("a frente sai e chega sem tranco", jolt < Tz.Bars.Pace * .11, $"{jolt:0.00} barra/s por quadro");
+        double slack = 0;
+        run.To(0, false); run.To(12, true); for (int i = 0; i < 90; i++) run.Step(1 / 120d);
+        run.To(2, true); last2 = run.Speed;
+        while (run.Moving) { run.Step(1 / 120d); if (run.Moving) slack = Math.Max(slack, Math.Abs(run.Speed - last2)); last2 = run.Speed; }
+        Check("mudar de ideia no caminho também não dá tranco", slack < Tz.Bars.Pace * .22, $"{slack:0.00}");
+        run.To(double.NaN, true); while (run.Step(.1)) { }
+        Check("valor inválido vira zero", run.Head == 0);
+        long bytes = GC.GetAllocatedBytesForCurrentThread();
+        run.To(12, true); for (int i = 0; i < 300; i++) run.Step(1 / 120d);
+        Check("as barras não alocam por quadro", GC.GetAllocatedBytesForCurrentThread() == bytes);
+    }
+
+    static void TimerBarsTests()
     {
         const double dip = 1.25;                       // 125%
         const int width = 455, height = 140;           // 364 × 112 DIPs
-        var blocks = FocusPage.BuildBlocks(out var water, _ => { });
+        var blocks = FocusPage.BuildBlocks(out var bars, _ => { });
         blocks.Width = 364; blocks.Height = 112;
         blocks.Measure(new Size(364, 112));
         blocks.Arrange(new Rect(0, 0, 364, 112));
         blocks.UpdateLayout();
         int baseline = MotionHost.SinksCount;
         int Added() => MotionHost.SinksCount - baseline;
-        var buttons = blocks.Children.OfType<Grid>().Select(c => c.TranslatePoint(new Point(0, 0), blocks)).ToArray();
-        var sizes = blocks.Children.OfType<Grid>().Select(c => c.RenderSize).ToArray();
-        double top = buttons[0].Y, tall = sizes[0].Height;
-
-        // Só a água, sem os trilhos por baixo.
+        var at = blocks.Children.OfType<Grid>().Select(c => c.TranslatePoint(new Point(0, 0), blocks)).ToArray();
+        var size = blocks.Children.OfType<Grid>().Select(c => c.RenderSize).ToArray();
         byte[] Render()
         {
             blocks.UpdateLayout();
             var image = new RenderTargetBitmap(width, height, 96 * dip, 96 * dip, PixelFormats.Pbgra32);
-            image.Render(water);
+            image.Render(bars);
             var pixels = new byte[width * height * 4];
             image.CopyPixels(pixels, width * 4, 0);
             return pixels;
         }
-        Vector origin = VisualTreeHelper.GetOffset(water);
-        // Altura opaca (0 a 1) em cada coluna do miolo de uma barra, longe dos cantos arredondados; o vaso e a onda de trás são translúcidos.
-        double[] Profile(byte[] pixels, int bar)
+        // Quanto da barra está opaco na coluna do meio; trilho e luz são translúcidos.
+        double Solid(byte[] pixels, int bar)
         {
-            int x0 = (int)Math.Ceiling((buttons[bar].X + 6) * dip), x1 = (int)((buttons[bar].X + sizes[bar].Width - 6) * dip);
-            int y0 = (int)Math.Round(top * dip), y1 = (int)Math.Round((top + tall) * dip);
-            var heights = new double[x1 - x0];
-            for (int x = x0; x < x1; x++)
-                for (int y = y0; y < y1; y++)
-                    if (pixels[(y * width + x) * 4 + 3] >= 220) { heights[x - x0] = (y1 - y) / (double)(y1 - y0); break; }
-            return heights;
+            int x = (int)((at[bar].X + size[bar].Width / 2) * dip), y0 = (int)Math.Round(at[bar].Y * dip), y1 = (int)Math.Round((at[bar].Y + size[bar].Height) * dip), n = 0;
+            for (int y = y0; y < y1; y++) if (pixels[(y * width + x) * 4 + 3] >= 250) n++;
+            return n / (double)(y1 - y0);
         }
-        double Mean(byte[] pixels, int bar) => Profile(pixels, bar).Average();
         void Advance(double seconds)
         {
             for (double t = 0; t < seconds; t += 1 / 120d)
-                if (!water.Step(1 / 120d)) { MotionHost.Detach(water); break; }
+                if (!bars.Step(1 / 120d)) { MotionHost.Detach(bars); break; }
         }
-
         try
         {
-            water.Set(0, 1, false, false, true);
-            Check("timer vazio não desenha nem pede quadro", Added() == 0 && Render().All(b => b == 0));
-            water.Set(6, 1, false, false, true);
+            bars.Set(0, 1, false, false, true);
+            Check("sem duração não desenha nem pede quadro", Added() == 0 && Render().All(b => b == 0));
+            bars.Set(6, 1, false, false, true);
             Check("escolher a duração usa um relógio só", Added() == 1, $"{Added()}");
-            Advance(.45);
+            Advance(.6);
             var early = Render();
-            Check("a água entra pela esquerda e a frente ainda não chegou à última barra",
-                Mean(early, 0) > .6 && Mean(early, 0) > Mean(early, 2) + .1 && Mean(early, 5) < .1 && Mean(early, 6) == 0,
-                string.Join(" ", Enumerable.Range(0, 7).Select(b => Mean(early, b).ToString("0.00"))));
-            var slope = Profile(early, 2);
-            Check("a superfície é inclinada dentro da janela, não uma barra que sobe", slope.Max() - slope.Min() > .04, $"{slope.Max() - slope.Min():0.000}");
-            Advance(5);
+            int now = (int)bars.Run.Head;
+            var step = Enumerable.Range(0, 12).Select(i => Math.Min(1, bars.FillOf(i))).ToArray();
+            Check("no meio do caminho: uma escada, cada barra atrás da anterior, e as da frente vazias", now is > 0 and < 5
+                && step.Zip(step.Skip(1)).All(p => p.First >= p.Second) && step.Count(f => f is > .05 and < .95) is >= 2 and <= 4
+                && Enumerable.Range(now + 1, 11 - now).All(i => Solid(early, i) == 0), string.Join(" ", step.Select(f => $"{f:0.00}")));
+            Check("quem está subindo estica e puxa a vizinha", Enumerable.Range(0, 6).Max(bars.SwellOf) is > 1.5 and < 9, $"{Enumerable.Range(0, 6).Max(bars.SwellOf):0.0}");
+            Advance(6);
             var full = Render();
-            bool flat = true;
-            for (int bar = 0; bar < 6; bar++)
-            {
-                int x = (int)((buttons[bar].X + sizes[bar].Width / 2) * dip), y = (int)((top + tall / 2) * dip), at = (y * width + x) * 4;
-                var o = ((SolidColorBrush)K.Orange).Color;
-                flat &= full[at] == o.B && full[at + 1] == o.G && full[at + 2] == o.R && full[at + 3] == 255 && Profile(full, bar).Min() > .985;
-            }
-            Check("cheia e parada, a barra é laranja chapado e nenhum quadro é pedido", flat && Added() == 0);
-            // As janelas do desenho coincidem com as barras de verdade, em pixels.
+            Check("cheias e paradas, nenhum quadro é pedido", Added() == 0 && Enumerable.Range(0, 6).All(i => Solid(full, i) > .98) && Solid(full, 6) == 0);
             bool aligned = true;
             for (int bar = 0; bar < 6; bar++)
             {
-                int y = (int)((top + tall / 2) * dip), a = width, b = 0;
-                for (int x = (int)((buttons[bar].X - 2) * dip); x < (buttons[bar].X + sizes[bar].Width + 2) * dip; x++)
+                int y = (int)((at[bar].Y + size[bar].Height / 2) * dip), a = width, b = 0;
+                for (int x = (int)((at[bar].X - 2) * dip); x < (at[bar].X + size[bar].Width + 2) * dip; x++)
                     if (x >= 0 && full[(y * width + x) * 4 + 3] >= 128) { a = Math.Min(a, x); b = Math.Max(b, x + 1); }
-                aligned &= Math.Abs(a - buttons[bar].X * dip) <= .75 && Math.Abs(b - (buttons[bar].X + sizes[bar].Width) * dip) <= .75;
+                aligned &= Math.Abs(a - at[bar].X * dip) <= .75 && Math.Abs(b - (at[bar].X + size[bar].Width) * dip) <= .75;
             }
-            Check("a água cabe exatamente nas barras a 125%", aligned);
-
-            water.Set(6, 1, false, false, true);
+            Check("o preenchimento cabe exatamente nas barras a 125%", aligned);
+            bars.Set(6, 1, false, false, true);
             Check("repetir o mesmo pedido não acorda o relógio", Added() == 0);
-            water.Set(6, .3, true, true, true);
-            Check("iniciar liga a onda e o mar de fundo", Added() == 2, $"{Added()}");
+            bars.Hover(8); Advance(4);
+            Check("sob o mouse a barra se ergue e depois não pede quadro", Added() == 0 && bars.SwellOf(8) > 1 && bars.SwellOf(8) > bars.SwellOf(5), $"{Added()} {bars.SwellOf(8):0.0}");
+            bars.Hover(-1); Advance(4);
+            Check("sem o mouse tudo volta ao lugar exato", Added() == 0 && Render().SequenceEqual(full));
+            // O clique real vem sempre com o mouse já em cima: nem um pixel pode mudar no instante em que a duração troca.
+            foreach (int over in new[] { 8, 2 })
+            {
+                bars.Hover(over); Advance(4);
+                var held = Render();
+                bars.Set(over + 1, 1, false, false, true);
+                bool same = Render().SequenceEqual(held);
+                double leap = 0;
+                for (int k = 0; k < 60; k++)
+                {
+                    var was = Enumerable.Range(0, 12).Select(i => (bars.GhostOf(i), bars.SolidOf(i))).ToArray();
+                    bars.Step(1 / 120d);
+                    for (int i = 0; i < 12; i++) leap = Math.Max(leap, Math.Max(Math.Abs(bars.GhostOf(i) - was[i].Item1), Math.Abs(bars.SolidOf(i) - was[i].Item2)));
+                }
+                Check($"clicar sob o mouse ({over + 1} barras) não dá salto", same && leap < .05, $"{same} {leap:0.000}");
+                Advance(6);
+            }
+            bars.Hover(-1); bars.Set(6, 1, false, false, true); Advance(6);
+            bars.Set(6, .3, true, true, true);
+            Check("iniciar liga a frente e a luz", Added() == 2, $"{Added()}");
             Advance(6);
-            Check("correndo e assentado, só o mar de fundo pede quadro", Added() == 1 && !water.Tank.Moving && water.Tank.Swell == 1, $"{Added()}");
-            var sea = Render();
-            Check("correndo, a água fica no nível do tempo e ondula", Math.Abs(Enumerable.Range(0, 6).Average(b => Mean(sea, b)) - .3) < .04
-                && Enumerable.Range(0, 6).Max(b => Profile(sea, b).Max()) - Enumerable.Range(0, 6).Min(b => Profile(sea, b).Min()) > .04 && Mean(sea, 7) == 0);
-            water.Set(6, .3, true, false, true);
-            Advance(6);
-            var still = Render();
-            Check("pausar deixa a água lisa e zero quadros", Added() == 0
-                && Enumerable.Range(0, 6).All(b => Profile(still, b).Max() - Profile(still, b).Min() < .015), $"{Added()}");
-            water.Set(6, .3, true, true, true);
-            Advance(.2);
-            water.Set(6, .3, true, true, false);
-            Check("esconder a página solta tudo na hora", Added() == 0 && !water.Tank.Moving && water.Tank.Swell == 0);
-
-            water.Set(12, 1, false, false, true);
-            Advance(.4);
-            water.Set(3, 1, false, false, true);
-            Advance(6);
-            var few = Render();
-            Check("inverter no meio esvazia as barras que sobraram", Added() == 0 && Mean(few, 2) > .985 && Mean(few, 3) == 0 && Mean(few, 8) == 0);
+            var going = Render();
+            Check("correndo: 30% de seis barras é uma cheia e a segunda em 80%", Added() == 1 && Solid(going, 0) > .98
+                && Math.Abs(Solid(going, 1) - .8) < .05 && Solid(going, 2) == 0, $"{Added()} {Solid(going, 1):0.00}");
+            bars.Set(6, .3005, true, true, true);
+            Check("o tempo passando não liga o relógio rápido", Added() == 1 && Math.Abs(bars.Run.Head - 1.803) < 1e-9);
+            bars.Set(6, .3334, true, true, true);
+            for (int i = 0; i < 600 && bars.Run.Head < 2; i++) bars.Step(1 / 120d);
+            Advance(.05);
+            Check("a barra que se completa salta e puxa as vizinhas", bars.Busy && bars.SwellOf(1) > .5, $"{bars.SwellOf(1):0.0}"); Advance(5);
+            bars.Set(6, 0, true, true, true); Advance(6);
+            Check("no começo a primeira barra já aparece", Solid(Render(), 0) is > .02 and < .15, $"{Solid(Render(), 0):0.00}");
+            bars.Set(6, .5, true, false, true); Advance(6);
+            Check("pausar deixa zero quadros", Added() == 0, $"{Added()}");
+            bars.Set(1, .4, true, true, true); Advance(6);
+            var tops = Enumerable.Range(0, 12).Select(_ => { bars.Drift(.3); bars.InvalidateVisual(); return Solid(Render(), 0); }).ToArray();
+            Check("com uma barra só, a ponta sobe e desce com a onda", tops.Max() - tops.Min() is > .02 and < .12, $"{tops.Min():0.00} a {tops.Max():0.00}");
+            bars.Set(6, .5, true, true, true); Advance(.2);
+            bars.Set(6, .9, true, true, false);
+            Check("esconder a página resolve e solta tudo na hora", Added() == 0 && !bars.Busy && Math.Abs(bars.Run.Head - 5.4) < 1e-9);
         }
         finally
         {
-            water.Set(0, 1, false, false, false);
+            bars.Set(0, 1, false, false, false);
             Check("timer não deixa consumidor para trás", Added() == 0);
         }
 
         Check("parado, as barras mostram a duração escolhida", FocusPage.Fill(false, 30, 0) == (6, 1) && FocusPage.Fill(false, 3, 0) == (0, 1)
             && FocusPage.Fill(false, 180, .5) == (12, 1));
-        Check("andando, a água é o tempo que passou, com pelo menos uma barra", FocusPage.Fill(true, 30, .4) == (6, .4)
+        Check("andando, as barras são o tempo que passou, com pelo menos uma barra", FocusPage.Fill(true, 30, .4) == (6, .4)
             && FocusPage.Fill(true, 1, .4) == (1, .4) && FocusPage.Fill(true, 90, 0) == (12, 0));
     }
 
@@ -8102,13 +9419,13 @@ static partial class Program
         Check("meia escala preenche o pé e deixa o topo vazio", Alpha(10, 3) == 0 && Alpha(10, 16) > 200,
             $"topo={Alpha(10, 3)} pé={Alpha(10, 16)}");
 
-        var strip = FocusPage.BuildBlocks(out var water12, _ => { });
+        var strip = FocusPage.BuildBlocks(out var strip12, _ => { });
         strip.Width = 364; strip.Height = 112;
         strip.Measure(new System.Windows.Size(364, 112));
         strip.Arrange(new System.Windows.Rect(0, 0, 364, 112));
-        bool Filled(int index) => Enumerable.Range(0, TimerWater.Nodes).All(k => water12.Tank.Height(index, k) == 1);
-        bool Empty(int index) => Enumerable.Range(0, TimerWater.Nodes).All(k => water12.Tank.Height(index, k) == 0);
-        water12.Set(2, 1, false, false, false);
+        bool Filled(int index) => strip12.Run.Fill(index) == 1;
+        bool Empty(int index) => strip12.Run.Fill(index) == 0;
+        strip12.Set(2, 1, false, false, false);
         Check("timer preenche somente os blocos ativos", Filled(0) && Filled(1) && Empty(2) && Empty(3));
         bool oldAnim = Settings.Current.Animations, oldReduced = SystemMotion.Reduced;
         try
@@ -8117,16 +9434,17 @@ static partial class Program
             SystemMotion.Reduced = false;
             EdgePathTests();
             WaterTankTests();
-            TimerWaveTests();
-            water12.Set(4, 1, false, false, true);
-            water12.Set(1, 1, false, false, true);
-            water12.Set(1, 1, false, false, false);
-            Check("ocultar resolve a onda invertida", Filled(0) && Empty(1) && Empty(2) && Empty(3));
+            BarRunTests();
+            TimerBarsTests();
+            strip12.Set(4, 1, false, false, true);
+            strip12.Set(1, 1, false, false, true);
+            strip12.Set(1, 1, false, false, false);
+            Check("ocultar resolve a troca no meio", Filled(0) && Empty(1) && Empty(2) && Empty(3));
             SystemMotion.Reduced = true;
-            water12.Set(3, 1, false, false, true);
+            strip12.Set(3, 1, false, false, true);
             Check("movimento reduzido preenche imediatamente", Filled(0) && Filled(1) && Filled(2) && Empty(3));
-            water12.Set(3, .5, true, true, true);
-            Check("movimento reduzido não liga o mar de fundo", water12.Tank.Swell == 0 && water12.Tank.Height(1, 3) == .5);
+            strip12.Set(3, .5, true, true, true);
+            Check("movimento reduzido vai direto ao lugar, sem luz", !strip12.Busy && Filled(0) && strip12.Run.Fill(1) == .5 && Empty(2));
         }
         finally
         {
@@ -8221,6 +9539,15 @@ static partial class Program
         Check("movimento reduzido troca de aba sem animação", tabReduced);
 
         var ring = new RingArc();
+        // Uma mola solta indo a zero passa do ponto: a largura não aceita negativo, e a gravação lançaria no quadro.
+        var bar = new Border { Width = 40 };
+        MotionEngine.To(bar, FrameworkElement.WidthProperty, 0, new SpringSpec(400, 4));
+        var spring = ((List<IFrameSink>)typeof(MotionHost).GetField("Sinks", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!)[^1];
+        bool fell = false;
+        double least = 40;
+        try { for (int i = 0; i < 240 && MotionEngine.IsAnimating(bar, FrameworkElement.WidthProperty); i++) { if (!spring.Step(1 / 60.0)) MotionHost.Detach(spring); least = Math.Min(least, bar.Width); } MotionEngine.Stop(bar, FrameworkElement.WidthProperty); }
+        catch (ArgumentException) { fell = true; }
+        Check("a mola que passa de zero não grava largura negativa", !fell && least == 0, $"caiu={fell} menor={least}");
         MotionEngine.Jump(ring, RingArc.ValueProperty, 0.5);
         Check("anel da água tem valor animável", Math.Abs(ring.Value - 0.5) < 1e-9, $"{ring.Value}");
         Check("anel redesenha ao mudar o valor",
@@ -8243,28 +9570,6 @@ static partial class Program
         Check("trocar de aba em Produtividade notificando uma vez não recursa", ok);
     }
 
-    static void RoutineTests()
-    {
-        Console.WriteLine("rotinas em um comando");
-        var r = TzOrbity.Routine.Parse("dnd on; timer 25m start; page focus");
-        Check("três passos viram três comandos", r.Count == 3, $"{r.Count}");
-        Check("passo dnd liga o não perturbar", r[0].Type == "dnd" && r[0].Mode == "on");
-        Check("passo timer vira 25 min", r[1].Type == "timer" && r[1].Value == 1500, $"{r[1].Value}");
-        Check("passo page abre a página", r[2].Type == "page" && r[2].Mode == "focus");
-        Check("passo desconhecido não derruba os outros", TzOrbity.Routine.Parse("voar alto; dnd on").Count == 1);
-        Check("rotina vazia não tem passo", TzOrbity.Routine.Parse("  ").Count == 0);
-        var q = TzOrbity.Routine.Parse("notify \"Oi; tudo bem\"");
-        Check("ponto e vírgula dentro de aspas não separa", q.Count == 1 && q[0].Title == "Oi; tudo bem",
-            q.Count > 0 ? q[0].Title ?? "" : "vazio");
-        var saved = TzOrbity.Routine.Saved("Trabalho = dnd on; page focus\nlinha sem igual\nX = y");
-        Check("rotinas salvas leem nome e passos",
-            saved.Count == 2 && saved[0].Name == "Trabalho" && saved[0].Steps == "dnd on; page focus", $"{saved.Count}");
-        const string config = "Trabalho = dnd on; page focus";
-        Check("nome salvo roda os passos dele", TzOrbity.Routine.Resolve("trabalho", config).Count == 2);
-        Check("texto livre roda como passos", TzOrbity.Routine.Resolve("mute on", config).Count == 1);
-        Check("nome desconhecido não vira passo", TzOrbity.Routine.Resolve("trabalhar", config).Count == 0);
-    }
-
     static void MicDndTests()
     {
         Console.WriteLine("microfone em uso segura os banners");
@@ -8283,6 +9588,137 @@ static partial class Program
         var drawn = new List<TzOrbity.InboxItem> { new() { Source = "Slack" }, new() { Source = "Slack" } };
         var sum = TzOrbity.Hub.Summary(drawn);
         Check("o resumo não culpa o foco", !sum.Title.Contains("foco") && sum.Title.Contains('2'), sum.Title);
+    }
+
+    static void DndTests()
+    {
+        Console.WriteLine("Não Perturbe: prazo, horário e quem passa");
+        var now = DateTime.UtcNow;
+        Check("sem prazo, fica ligado até desligar", TzOrbity.Dnd.Manual(true, null, now));
+        Check("dentro do prazo está ligado", TzOrbity.Dnd.Manual(true, now.AddMinutes(1), now));
+        Check("prazo vencido desliga", !TzOrbity.Dnd.Manual(true, now.AddSeconds(-1), now));
+        Check("desligado continua desligado com prazo no futuro", !TzOrbity.Dnd.Manual(false, now.AddHours(1), now));
+
+        // 2 de janeiro de 2026 foi uma sexta-feira.
+        var friday = new DateTime(2026, 1, 2);
+        int night = 22 * 60, morning = 7 * 60, onlyFriday = 1 << (int)DayOfWeek.Friday;
+        bool In(DateTime at, int days = 127) => TzOrbity.Dnd.InSchedule(at, night, morning, days);
+        Check("começa na hora marcada", In(friday.AddHours(22)) && !In(friday.AddHours(21).AddMinutes(59)));
+        Check("vira a noite e acaba na hora", In(friday.AddHours(30).AddMinutes(59)) && !In(friday.AddHours(31)));
+        Check("a madrugada conta no dia em que começou", In(friday.AddHours(27), onlyFriday) && !In(friday.AddHours(3), onlyFriday));
+        Check("dia desmarcado não silencia", !In(friday.AddHours(46), onlyFriday));
+        Check("começo igual ao fim não é o dia inteiro", !TzOrbity.Dnd.InSchedule(friday, 60, 60, 127));
+        Check("horário dentro do mesmo dia", TzOrbity.Dnd.InSchedule(friday.AddHours(10), 9 * 60, 12 * 60, 127) && !TzOrbity.Dnd.InSchedule(friday.AddHours(12), 9 * 60, 12 * 60, 127));
+        Check("até amanhã cai na próxima manhã", TzOrbity.Dnd.Next(friday.AddHours(23), morning) == friday.AddDays(1).AddHours(7)
+            && TzOrbity.Dnd.Next(friday.AddHours(3), morning) == friday.AddHours(7));
+
+        var s = new TzOrbity.AppSettings();
+        Check("de fábrica, nada fura o silêncio", !s.DndAlarms && !s.DndBattery && !s.DndRepeat && s.DndAllow.Length == 0);
+        Check("de fábrica, alarme e bateria esperam", TzOrbity.Dnd.Judge(s, "Timer", "x", true, true, now) == TzOrbity.Dnd.Verdict.Hold
+            && TzOrbity.Dnd.Judge(s, "Bateria", "x", false, true, now) == TzOrbity.Dnd.Verdict.Hold);
+        Check("o anúncio de versão nova espera", TzOrbity.Dnd.Judge(s, "Atualização", "x", true, true, now, "update") == TzOrbity.Dnd.Verdict.Hold);
+        Check("até amanhã é sempre às 7h", TzOrbity.Dnd.Next(friday.AddHours(10), TzOrbity.Dnd.Morning) == friday.AddDays(1).AddHours(7));
+        (s.DndAlarms, s.DndBattery) = (true, true);
+        TzOrbity.Dnd.Verdict J(string source, string title = "x", bool own = false, bool user = true) => TzOrbity.Dnd.Judge(s, source, title, own, user, now);
+        const TzOrbity.Dnd.Verdict Hold = TzOrbity.Dnd.Verdict.Hold, Ring = TzOrbity.Dnd.Verdict.Ring, Quietly = TzOrbity.Dnd.Verdict.Quietly;
+        Check("mensagem de fora espera", J("WhatsApp") == Hold);
+        Check("alarme do próprio usuário toca", J("Timer", own: true) == Ring);
+        s.DndAlarms = false;
+        Check("sem a exceção, o alarme espera", J("Timer", own: true) == Hold);
+        Check("no foco, o aviso do próprio app continua passando", J("Timer", own: true, user: false) == Ring);
+        Check("bateria crítica passa", J("Bateria") == Ring);
+        s.DndBattery = false;
+        Check("sem a exceção, a bateria espera", J("Bateria") == Hold);
+        s.DndAllow = "Meu bem\nSlack";
+        Check("pessoa da lista passa", J("WhatsApp", "Meu bem") == Ring);
+        Check("aplicativo da lista passa", J("Slack") == Ring);
+        Check("quem não está na lista espera", J("WhatsApp", "Marina") == Hold);
+        Check("no foco, a lista não fura", J("Slack", user: false) == Hold);
+        s.DndRepeat = true;
+        var who = "Insistente " + Guid.NewGuid();
+        Check("a terceira insistência toca", J("WhatsApp", who) == Hold && J("WhatsApp", who) == Hold && J("WhatsApp", who) == Ring);
+        s.DndSoundOnly = true;
+        Check("estilo sem som mostra calado", J("Outro") == Quietly);
+
+        // O caminho inteiro: liga com prazo, um aviso espera, o prazo vence e sai um resumo.
+        var live = Settings.Current;
+        var shown = new List<InboxItem>();
+        void Seen(InboxItem it) => shown.Add(it);
+        var before = (live.BannerEnabled, live.SoundsEnabled, live.DndSoundOnly, live.DndSummary, live.MicDnd);
+        try
+        {
+            (live.BannerEnabled, live.SoundsEnabled, live.DndSoundOnly, live.DndSummary, live.MicDnd) = (true, false, false, true, false);
+            Hub.ClearInbox();
+            TzOrbity.Dnd.On(30);
+            Hub.Banner += Seen;
+            Hub.Notify("WhatsApp", "Marina", "oi");
+            Check("com o silêncio ligado o aviso espera", Hub.HeldCount == 1 && shown.Count == 0);
+            live.DndUntil = DateTime.UtcNow.AddSeconds(-1);
+            TzOrbity.Dnd.Tick();
+            Check("o prazo vence e sai um só resumo", !live.ManualDnd && Hub.HeldCount == 0 && shown.Count == 1 && shown[0].Source == "Não Perturbe", $"{shown.Count}");
+        }
+        finally
+        {
+            Hub.Banner -= Seen;
+            TzOrbity.Dnd.Off();
+            Hub.ClearInbox();
+            (live.BannerEnabled, live.SoundsEnabled, live.DndSoundOnly, live.DndSummary, live.MicDnd) = before;
+        }
+    }
+
+    static void WindowsBannerTests()
+    {
+        Console.WriteLine("só a ilha avisa: o balão do Windows sai e volta");
+        var (root, before, keep) = (WindowsBanners.Root, Settings.Current.WindowsBannersBefore, WindowsBanners.Testing);
+        string Temp = TestKeys + @"\Banners";
+        try
+        {
+            WindowsBanners.Root = Temp;
+            WindowsBanners.Testing = true;
+            Settings.Current.WindowsBannersBefore = new();
+            using (var had = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(Temp + @"\Com.Som"))
+                had.SetValue("SoundFile", "ding.wav");
+
+            WindowsBanners.Hide(["Com.Som"]);
+            WindowsBanners.Hide(["Com.Som"]);
+            WindowsBanners.Hide(["Novo.App"]);
+            WindowsBanners.Hide(["Windows.Defender.SecurityCenter"]);
+            using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Temp + @"\Com.Som")!)
+                Check("balão e som desligados", k.GetValue("ShowBanner") is 0 && k.GetValue("SoundFile") is "");
+            Check("alerta de segurança não é tocado", Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Temp + @"\Windows.Defender.SecurityCenter") == null);
+
+            WindowsBanners.Restore();
+            using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Temp + @"\Com.Som")!)
+                Check("volta como estava", k.GetValue("ShowBanner") == null && k.GetValue("SoundFile") is "ding.wav");
+            using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Temp + @"\Novo.App")!)
+                Check("o que não existia é apagado", k.GetValueNames().Length == 0 && Settings.Current.WindowsBannersBefore.Count == 0);
+
+            var s = new AppSettings();
+            Check("sem resposta, os avisos do Windows ficam como estão", !WindowsBanners.Wanted(s, true) && s is { OnlyIslandNotifies: false, OnlyIslandAsked: false });
+            s.AnswerAlerts(true);
+            Check("depois do sim, só vale com a ilha lendo e mostrando", WindowsBanners.Wanted(s, true) && !WindowsBanners.Wanted(s, false)
+                && !WindowsBanners.Wanted(new AppSettings { BannerEnabled = false, OnlyIslandNotifies = true }, true) && !WindowsBanners.Wanted(new AppSettings { OnlyIslandAsked = true }, true));
+        }
+        finally
+        {
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(TestKeys, false);
+            (WindowsBanners.Root, Settings.Current.WindowsBannersBefore, WindowsBanners.Testing) = (root, before, keep);
+        }
+    }
+
+    static void RepeatedNoticeTests()
+    {
+        Console.WriteLine("o mesmo aviso reenviado não entra duas vezes");
+        var shown = new Dictionary<string, DateTime>();
+        var now = DateTime.UtcNow;
+        bool R(string what, bool exact, double minutes) => WindowsNotificationService.Repeats(shown, what, exact, now.AddMinutes(minutes));
+        Check("a primeira vez passa", !R("zap|Ana|oi|k1", true, 0));
+        Check("o reenvio da mesma mensagem não", R("zap|Ana|oi|k1", true, 30));
+        Check("outra mensagem com o mesmo texto passa", !R("zap|Ana|oi|k2", true, 30));
+        Check("sem chave, a repetição imediata não passa", !R("app|x|ok|", false, 0) && R("app|x|ok|", false, 0.5));
+        Check("sem chave, mais tarde é outro aviso", !R("app|x|ok|", false, 2));
+        Check("a chave sai do atributo de abertura", ToastPhoto.Key("<toast launch=\"action=open&amp;key=abc_123&amp;tag=t\"/>") == "abc_123"
+            && ToastPhoto.Key("<toast/>") == "" && ToastPhoto.Key("lixo") == "");
     }
 
     static void BootGuardTests()
@@ -8502,6 +9938,7 @@ static partial class Program
             !TzOrbity.WeatherService.Transient(new HttpRequestException("limite de uso", null, System.Net.HttpStatusCode.TooManyRequests)));
         Check("defeito de leitura não é blip",
             !TzOrbity.WeatherService.Transient(new JsonException("campo faltando")));
+        Check("céu limpo de noite é lua, não sol", TzOrbity.WeatherService.Icon(0, true) == "moon" && TzOrbity.WeatherService.Icon(0) == "sun" && TzOrbity.WeatherService.Icon(61, true) == "rain");
     }
 
     static void PlacementTests()
@@ -8602,6 +10039,9 @@ static partial class Program
     static void GlassStateTests()
     {
         byte[] a = { 1 }, b = { 2 }, newA = { 1 };
+        Check("foto do vidro: ilha no meio da tela cabe inteira", GlassCamera.Part(100, 300, 1920) == (0, 300));
+        Check("na borda, só a parte que está na tela", GlassCamera.Part(-51, 300, 1920) == (26, 274) && GlassCamera.Part(1800, 300, 1920) == (0, 60));
+        Check("maior que a tela dos dois lados, e fora dela", GlassCamera.Part(-100, 1200, 1920) == (50, 960) && GlassCamera.Part(1920, 300, 1920) == null && GlassCamera.Part(-600, 300, 1920) == null);
         Check("chave mudou com imagem", IslandWindow.NeedsGlassRetry(false, true, a, a));
         Check("chave mudou sem imagem", IslandWindow.NeedsGlassRetry(false, false, a, a));
         Check("mesma chave e mesma stamp sem imagem", !IslandWindow.NeedsGlassRetry(true, false, a, a));

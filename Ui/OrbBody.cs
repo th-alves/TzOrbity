@@ -1,3 +1,5 @@
+using static TzOrbity.OrbInk;
+
 namespace TzOrbity;
 
 /// <summary>Como o Orb está neste quadro. <paramref name="Eyes"/> = false troca os olhos por um microfone.</summary>
@@ -18,8 +20,8 @@ sealed class OrbBody
     const int Ticks = 60, Tones = 24;
 
     static readonly Point Mid = new(0, 0);
-    static readonly Geometry Round = Frozen(new EllipseGeometry(Mid, R, R));
-    static readonly Geometry Mic = Frozen(Geometry.Parse(Ico.Path("mic")));
+    static readonly Geometry Round = Ice(new EllipseGeometry(Mid, R, R));
+    static readonly Geometry Mic = Ice(Geometry.Parse(Ico.Path("mic")));
 
     readonly EyeInk _ink = new(EyeBall.Ball);
     readonly RotateTransform _turn = new(0, .5, .5);
@@ -27,44 +29,50 @@ sealed class OrbBody
     readonly Pen[] _ticks = new Pen[Tones];
     Brush? _halo, _deep, _shade, _gloss, _spark;
     Pen? _rim, _glyph;
-    Color _dressed;
+    OrbPalette _worn;
+#if ORB_SKINS_LOCAL
+    int _skin;
+    OrbCostume? _costume;
+    double _lastX, _lastY, _lastTime = double.NaN;
+    Vector _speed, _force;
+#endif
 
-    static T Frozen<T>(T f) where T : Freezable { f.Freeze(); return f; }
-
-    /// <summary>As cores do cometa e da aura do Orb: acento, céu e violeta.</summary>
+    /// <summary>Refaz os pincéis quando a cor do app ou a skin muda.</summary>
     void Dress()
     {
-        var accent = CometStage.Vivid(K.Accent.Color);
-        if (_lobes.Length > 0 && accent == _dressed) return;
-        _dressed = accent;
-        Color sky = ((SolidColorBrush)K.Sky).Color, violet = ((SolidColorBrush)K.Violet).Color;
-        Color[] ring = [accent, FK.Lerp(accent, sky, .55), sky, FK.Lerp(sky, violet, .5), violet, FK.Lerp(violet, accent, .5)];
-        static Brush Radial(params (Color C, double A, double At)[] stops)
+        var p = OrbPalette.Own;
+#if ORB_SKINS_LOCAL
+        if (_skin != OrbSkinLab.Selected)
         {
-            var b = new RadialGradientBrush();
-            foreach (var (c, a, at) in stops) b.GradientStops.Add(new GradientStop(c with { A = (byte)Math.Round(255 * a) }, at));
-            return Frozen(b);
+            _costume = OrbSkinLab.Create(_skin = OrbSkinLab.Selected);
+            if (_lobes.Length > 0) _costume?.Wear();
         }
-        Brush Lobe(Color c) => Radial((c, .95, 0), (c, .6, .35), (c, .18, .7), (c, 0, 1));
+        p = _costume?.Colors ?? p;
+#endif
+        if (_lobes.Length > 0 && p == _worn) return;
+        _worn = p;
+        var (accent, sky, violet) = (p.A, p.B, p.C);
+        Color[] ring = [accent, FK.Lerp(accent, sky, .55), sky, FK.Lerp(sky, violet, .5), violet, FK.Lerp(violet, accent, .5)];
+        Brush Lobe(Color c) => Glow((c, .95, 0), (c, .6, .35), (c, .18, .7), (c, 0, 1));
         _lobes = [Lobe(accent), Lobe(violet), Lobe(sky), Lobe(FK.Lerp(violet, accent, .35))];
-        _halo = Radial((accent, .5, 0), (accent, .42, .58), (FK.Lerp(accent, sky, .5), .15, .78), (sky, 0, 1));
+        _halo = Glow((accent, .5, 0), (accent, .42, .58), (FK.Lerp(accent, sky, .5), .15, .78), (sky, 0, 1));
         Color dark = Color.FromRgb(0x06, 0x08, 0x0C);
-        _deep = Radial((FK.Lerp(dark, sky, .16), 1, 0), (dark, 1, 1));
+        _deep = Glow((FK.Lerp(dark, sky, .16), 1, 0), (dark, 1, 1));
         // Escurece o meio: os olhos brancos precisam de fundo.
-        _shade = Radial((dark, .62, 0), (dark, .4, .5), (dark, .04, .85), (dark, 0, 1));
-        _spark = Radial((Colors.White, 1, 0), (FK.Lerp(accent, Colors.White, .7), .6, .2), (accent, .22, .5), (accent, 0, 1));
-        _gloss = Radial((Colors.White, .3, 0), (Colors.White, .12, .45), (Colors.White, 0, 1));
+        _shade = Glow((dark, .62, 0), (dark, .4, .5), (dark, .04, .85), (dark, 0, 1));
+        _spark = Glow((White, 1, 0), (FK.Lerp(accent, White, .7), .6, .2), (accent, .22, .5), (accent, 0, 1));
+        _gloss = Glow((White, .3, 0), (White, .12, .45), (White, 0, 1));
         var edge = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1), RelativeTransform = _turn };
-        edge.GradientStops.Add(new GradientStop(FK.Lerp(accent, Colors.White, .45), 0));
+        edge.GradientStops.Add(new GradientStop(FK.Lerp(accent, White, .45), 0));
         edge.GradientStops.Add(new GradientStop(sky with { A = 0x70 }, .45));
         edge.GradientStops.Add(new GradientStop(violet, 1));
         _rim = new Pen(edge, 1.5);
-        _glyph = Frozen(new Pen(K.White, 1.7) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round });
+        _glyph = Line(K.White, 1.7);
         for (int i = 0; i < Tones; i++)
         {
             double u = (double)i / Tones * ring.Length;
             var ink = FK.Lerp(ring[(int)u], ring[((int)u + 1) % ring.Length], u - (int)u);
-            _ticks[i] = Frozen(new Pen(Frozen(new SolidColorBrush(ink)), 2) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round });
+            _ticks[i] = Line(Flat(ink), 2);
         }
     }
 
@@ -75,9 +83,24 @@ sealed class OrbBody
         var (time, flow, energy, voice, hears, busy, pop) = (k.Time, k.Flow, k.Energy, k.Voice, k.Hears, k.Busy, k.Pop);
         dc.PushTransform(new MatrixTransform(scale, 0, 0, scale, at.X, at.Y));
         double breath = .012 * Math.Sin(time * 1.8), halo = R + (Spill + 12) * (.62 + .38 * energy) * (1 + .12 * voice) + 6 * pop;
+#if ORB_SKINS_LOCAL
+        // A luz é redonda: atrás de uma skin ela viraria um disco. Ali quem mostra a voz é só a coroa.
+        if (_costume == null)
+#endif
         dc.DrawEllipse(Dim.Of(_halo, .25 + .75 * energy), null, Mid, halo, halo);
         dc.PushTransform(new MatrixTransform(OrbGlow.Bend(k.Pose.X / scale, k.Pose.Y / scale, k.Pose.Tilt, 1 + k.Pose.Wide, 1 + k.Pose.Tall)));
         DrawCrown(dc, k);
+#if ORB_SKINS_LOCAL
+        if (_costume != null)
+        {
+            Sway(k, scale);
+            DrawSkin(dc, _costume, k, scale);
+            if (busy > .01) DrawOrbit(dc, time, busy);
+            dc.Pop();
+            dc.Pop();
+            return;
+        }
+#endif
 
         double size = 1 + breath + .03 * voice - .05 * pop * Math.Sin(pop * Math.PI);
         dc.PushTransform(new ScaleTransform(size, size));
@@ -96,13 +119,51 @@ sealed class OrbBody
         dc.Pop();
         _turn.Angle = flow * 40 % 360;
         dc.DrawEllipse(null, _rim, Mid, R - .75, R - .75);
-        if (k.Eyes) _ink.Draw(dc, 0, 0, Near(k.LookX), Near(k.LookY), k.Open, k.Pose.Happy, k.Pose.Squint, R / Tz.Eyes.BallRadius * k.Face, left: 1 + k.Pose.Left, right: 1 + k.Pose.Right);
-        else DrawMic(dc);
+        DrawFace(dc, k, 1, null);
         dc.Pop();
         if (busy > .01) DrawOrbit(dc, time, busy);
         dc.Pop();
         dc.Pop();
     }
+
+    void DrawFace(DrawingContext dc, in OrbLook k, double gaze, Color? ember)
+    {
+        if (!k.Eyes) { DrawMic(dc); return; }
+        _ink.Tint = ember;
+        _ink.Draw(dc, 0, 0, gaze * Near(k.LookX), gaze * Near(k.LookY), k.Open, k.Pose.Happy, k.Pose.Squint, R / Tz.Eyes.BallRadius * k.Face,
+            left: 1 + k.Pose.Left, right: 1 + k.Pose.Right);
+    }
+
+#if ORB_SKINS_LOCAL
+    /// <summary>A skin no lugar da esfera, com os olhos dele por cima.</summary>
+    void DrawSkin(DrawingContext dc, OrbCostume skin, in OrbLook k, double scale)
+    {
+        var (fit, y) = skin.Fit;
+        double size = fit * (1 + .012 * Math.Sin(k.Time * 1.8) + .03 * k.Voice - .05 * k.Pop * Math.Sin(k.Pop * Math.PI));
+        var spot = skin.Face;
+        skin.Scale = scale * fit;
+        dc.PushTransform(new MatrixTransform(size, 0, 0, size, 0, y));
+        skin.Draw(dc);
+        dc.PushTransform(new MatrixTransform(spot.Size, 0, 0, spot.Size * spot.Tall, spot.X, spot.Y));
+        DrawFace(dc, k, spot.Gaze, skin.Colors.Ember);
+        dc.Pop();
+        dc.Pop();
+    }
+
+    /// <summary>As partes soltas da skin sentem o gesto: a aceleração sai da própria pose.</summary>
+    void Sway(in OrbLook k, double scale)
+    {
+        double dt = double.IsNaN(_lastTime) ? 0 : k.Time - _lastTime, x = k.Pose.X / scale / R, y = k.Pose.Y / scale / R;
+        if (dt is > 0 and < .2)
+        {
+            var now = new Vector((x - _lastX) / dt, (y - _lastY) / dt);
+            _force += ((now - _speed) / dt - _force) * (1 - Math.Exp(-dt * 30));
+            _speed = now;
+        }
+        (_lastX, _lastY, _lastTime) = (x, y, k.Time);
+        _costume!.Advance(new RigInput(k.Time, _force, k.Pose.Tilt, k.LookX, k.LookY, k.Energy, k.Voice, Math.Max(k.Pop, k.Busy * .5)));
+    }
+#endif
 
     /// <summary>O olhar aberto demais encostava o olho na borda da esfera: perto do limite ele anda cada vez menos.</summary>
     internal static double Near(double look) => .58 * Math.Tanh(look / .58);

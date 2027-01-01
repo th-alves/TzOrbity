@@ -45,7 +45,7 @@ static class AppProcess
         return found;
     }
 
-    static string? WindowAppId(IntPtr hwnd)
+    internal static string? WindowAppId(IntPtr hwnd)
     {
         IPropertyStore? store = null;
         IntPtr pv = IntPtr.Zero;

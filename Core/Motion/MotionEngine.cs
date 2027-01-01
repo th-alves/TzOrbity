@@ -179,10 +179,15 @@ public static class MotionEngine
         Action? _done;
         double _v, _vel, _target, _delay;
         bool _dead;
+        // Largura, altura e afins não aceitam negativo, e uma mola que vai a zero passa um pouco dele: a gravação lançaria no meio do quadro.
+        readonly bool _size;
+
+        void Put(double v) => _o.SetValue(_p, _size && v < 0 ? 0 : v);
 
         public PropTrack(MotionKey key, DependencyObject o, DependencyProperty p, double from, double vel, double to, SpringSpec spec, double delay, Action? done)
         {
             Key = key; _o = o; _p = p; _v = from; _vel = vel; _target = to; _spec = spec; _delay = Math.Max(0, delay); _done = done;
+            _size = !p.IsValidValue(-1.0);
         }
 
         public MotionKey Key { get; }
@@ -203,14 +208,14 @@ public static class MotionEngine
             if (dt <= 0) return true;
             var (x, v) = Spring.Solve(_v - _target, _vel, _spec.K, _spec.C, dt);
             _v = _target + x; _vel = v;
-            _o.SetValue(_p, _v);
+            Put(_v);
             if (Math.Abs(_v - _target) < _spec.Eps && Math.Abs(_vel) < _spec.VelEps) { Settle(); return false; }
             return true;
         }
 
         void Settle()
         {
-            _o.SetValue(_p, _target);
+            Put(_target);
             _vel = 0;
             Finish();
         }
@@ -227,7 +232,7 @@ public static class MotionEngine
         public void Kill()
         {
             if (_dead) return;
-            _o.SetValue(_p, _v);
+            Put(_v);
             Finish();
         }
     }

@@ -1,11 +1,13 @@
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
+using System.Windows.Forms;
 using TzOrbity;
+using TzOrbity.Selo;
 
-// dotnet run --project tools/selo -- nova-chave <pasta da reserva>     cria as duas chaves e escreve Core/UpdateKeys.cs
 // dotnet run --project tools/selo -- assinar <versão> [reserva.pem]    escreve releases/selo.win.json
-const string KeyName = "TzOrbity - atualizacoes", Id = "TzIsland";
+// dotnet run --project tools/selo -- conferir [reserva.pem]           diz se a chave é a nova, a antiga ou outra; não grava nada
+// Sem o caminho, uma janela pede o arquivo. A senha também é pedida numa janela, onde dá para colar.
+const string KeyName = "TzOrbity - atualizacoes 2", Id = "TzIsland";
 string root = Directory.GetCurrentDirectory(), keysFile = Path.Combine(root, "Core", "UpdateKeys.cs");
 Console.OutputEncoding = Encoding.UTF8;
 try
@@ -13,59 +15,41 @@ try
     if (!File.Exists(keysFile)) throw new InvalidOperationException("rode na pasta do projeto.");
     switch (args)
     {
-        case ["nova-chave", var folder]: NewKeys(folder); return 0;
         case ["assinar", var version]: Sign(version, null); return 0;
         case ["assinar", var version, var pem]: Sign(version, pem); return 0;
-        default: Console.WriteLine("Uso: nova-chave <pasta da reserva> | assinar <versão> [reserva.pem]"); return 2;
+        case ["conferir"]: return Verify(Pick());
+        case ["conferir", var pem]: return Verify(pem);
+        default: Console.WriteLine("Uso: assinar <versão> [reserva.pem] | conferir [reserva.pem]"); return 2;
     }
 }
-catch (Exception e) when (e is InvalidOperationException or IOException or CryptographicException or UnauthorizedAccessException)
+catch (Exception e) when (e is InvalidOperationException or ArgumentException or IOException or CryptographicException or UnauthorizedAccessException)
 {
     Console.Error.WriteLine("ERRO: " + e.Message);
     return 1;
-}
-
-void NewKeys(string folder)
-{
-    // Trocar as chaves deixaria de fora quem já tem o app: só as antigas valem para ele.
-    if (UpdateKeys.All.Length > 0 || CngKey.Exists(KeyName)) throw new InvalidOperationException("já existe uma chave. Nada foi mudado.");
-    if (!Directory.Exists(folder)) throw new InvalidOperationException("a pasta da reserva não existe: " + folder);
-    string backup = Path.Combine(folder, "tzorbity-chave-reserva.pem");
-    if (File.Exists(backup)) throw new InvalidOperationException("já existe " + backup);
-    var current = Regex.Match(File.ReadAllText(Path.Combine(root, "TzOrbity.csproj")), @"<Version>(\d+\.\d+\.\d+)</Version>").Groups[1].Value;
-    if (current.Length == 0) throw new InvalidOperationException("versão não encontrada no TzOrbity.csproj");
-
-    string password = Ask("Crie uma senha para a chave reserva (12 letras ou mais): ");
-    if (password.Length < 12) throw new InvalidOperationException("senha curta demais.");
-    if (Ask("Repita a senha: ") != password) throw new InvalidOperationException("as senhas são diferentes.");
-
-    using var spare = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-    var how = new PbeParameters(PbeEncryptionAlgorithm.Aes256Cbc, HashAlgorithmName.SHA256, 600_000);
-    File.WriteAllText(backup, spare.ExportEncryptedPkcs8PrivateKeyPem(password, how));
-    using (var test = ECDsa.Create()) test.ImportFromEncryptedPem(File.ReadAllText(backup), password);
-
-    // A do dia a dia fica guardada pelo Windows nesta conta, e nem ele a entrega de volta: só assina.
-    using var key = CngKey.Create(CngAlgorithm.ECDsaP256, KeyName, new CngKeyCreationParameters { ExportPolicy = CngExportPolicies.None });
-    using var daily = new ECDsaCng(key);
-    string text = File.ReadAllText(keysFile);
-    string both = string.Join(", ", new ECDsa[] { daily, spare }.Select(k => $"\"{Convert.ToBase64String(k.ExportSubjectPublicKeyInfo())}\""));
-    text = text.Replace("All = { };", $"All = {{ {both} }};").Replace("LastWithout = \"\";", $"LastWithout = \"{current}\";");
-    if (!text.Contains(both)) throw new InvalidOperationException("Core/UpdateKeys.cs mudou de forma: escreva as chaves à mão: " + both);
-    File.WriteAllText(keysFile, text);
-    Console.WriteLine($"Pronto. Toda versão depois da {current} precisa do selo.\nReserva: {backup}\nGuarde esse arquivo fora deste PC e a senha em outro lugar. Sem as duas chaves, quem já tem o app nunca mais atualiza.");
 }
 
 void Sign(string version, string? pem)
 {
     string package = $"{Id}-{version}-full.nupkg", path = Path.Combine(root, "releases", package), seal = Path.Combine(root, "releases", UpdateSeal.FileName);
     if (!File.Exists(path)) throw new InvalidOperationException("falta " + path);
-    using ECDsa key = pem == null ? Daily() : Spare(pem);
+    using ECDsa key = pem != null ? Spare(pem) : CngKey.Exists(KeyName) || Console.IsInputRedirected ? Daily() : Spare(Pick());
     string hash;
     using (var file = File.OpenRead(path)) hash = Convert.ToHexString(SHA256.HashData(file));
     string json = UpdateSeal.Make(new(Id, version, package, hash, UpdateSeal.ContentOf(path)), key);
-    if (UpdateSeal.Open(json, UpdateKeys.All, Id, version) == null) throw new InvalidOperationException("esta chave não é nenhuma das que o app conhece.");
+    if (UpdateSeal.Open(json, UpdateKeys.For(version), Id, version) == null) throw new InvalidOperationException($"os apps não aceitam a {version} com esta chave.");
     File.WriteAllText(seal, json);
     Console.WriteLine($"selo da {version}: {hash}");
+}
+
+int Verify(string pem)
+{
+    string full = Path.GetFullPath(pem), home = Path.GetFullPath(root).TrimEnd('\\') + "\\";
+    if (full.StartsWith(home, StringComparison.OrdinalIgnoreCase)) Console.WriteLine("AVISO: a chave está dentro da pasta do projeto. Guarde-a fora dela.");
+    using var key = Spare(pem);
+    string mine = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+    bool good = UpdateKeys.Current.Contains(mine);
+    Console.WriteLine((good ? "NOVA: é a chave certa para publicar." : UpdateKeys.Old.Contains(mine) ? $"ANTIGA: só vale até a {UpdateKeys.OldUntil}. Não serve para publicar." : "DIFERENTE: a senha abre este arquivo, mas nenhum app o aceita.") + " Nada foi gravado.");
+    return good ? 0 : 1;
 }
 
 ECDsa Daily() => CngKey.Exists(KeyName) ? new ECDsaCng(CngKey.Open(KeyName))
@@ -73,19 +57,42 @@ ECDsa Daily() => CngKey.Exists(KeyName) ? new ECDsaCng(CngKey.Open(KeyName))
 
 ECDsa Spare(string file)
 {
-    var key = ECDsa.Create();
-    key.ImportFromEncryptedPem(File.ReadAllText(file), Ask("Senha da chave reserva: "));
-    return key;
+    string text = File.ReadAllText(file), password = Ask("Senha da chave reserva: ");
+    if (password.Contains("-----") || password.Length > 0 && text.Contains(password)) throw new InvalidOperationException("isso é o conteúdo do arquivo, e não a senha. A senha é a que você criou junto com a chave.");
+    return Senha.Abre(text, password) ?? throw new InvalidOperationException($"o arquivo abriu, mas a senha não é a dele ({password.Length} caracteres recebidos).");
 }
 
 static string Ask(string what)
 {
     Console.Write(what);
     if (Console.IsInputRedirected) return Console.ReadLine() ?? "";
-    var typed = new StringBuilder();
-    while (Console.ReadKey(true) is var k && k.Key != ConsoleKey.Enter)
-        if (k.Key == ConsoleKey.Backspace) { if (typed.Length > 0) typed.Length--; }
-        else if (!char.IsControl(k.KeyChar)) typed.Append(k.KeyChar);
-    Console.WriteLine();
-    return typed.ToString();
+    // No console, Ctrl+V não cola e nada aparece na tela: quem colava a senha não sabia que ela não entrou.
+    Console.WriteLine("(na janela que abriu)");
+    return Window(() =>
+    {
+        using var form = new Form { Text = "TzOrbity", ClientSize = new(440, 132), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterScreen, TopMost = true, Font = new("Segoe UI", 10) };
+        var box = new TextBox { Left = 16, Top = 44, Width = 408, UseSystemPasswordChar = true };
+        var show = new CheckBox { Text = "Mostrar", Left = 16, Top = 86, Width = 120 };
+        var ok = new Button { Text = "Continuar", Left = 324, Top = 84, Width = 100, Height = 32, DialogResult = DialogResult.OK };
+        show.CheckedChanged += (_, _) => box.UseSystemPasswordChar = !show.Checked;
+        form.Controls.AddRange([new Label { Text = what.TrimEnd(' ', ':') + " (dá para colar com Ctrl+V)", Left = 16, Top = 14, Width = 408 }, box, show, ok]);
+        form.AcceptButton = ok;
+        form.Shown += (_, _) => { form.Activate(); box.Focus(); };
+        return form.ShowDialog() == DialogResult.OK ? box.Text : null;
+    });
+}
+
+static string Pick() => Window(() =>
+{
+    using var owner = new Form { TopMost = true };
+    using var dialog = new OpenFileDialog { Title = "Escolha a chave reserva", Filter = "Chave (*.pem)|*.pem|Todos os arquivos|*.*" };
+    return dialog.ShowDialog(owner) == DialogResult.OK ? dialog.FileName : null;
+});
+
+static string Window(Func<string?> ask)
+{
+    string? got = null;
+    var ui = new Thread(() => { Application.EnableVisualStyles(); got = ask(); });
+    ui.SetApartmentState(ApartmentState.STA); ui.Start(); ui.Join();
+    return got ?? throw new InvalidOperationException("cancelado. Nada foi feito.");
 }

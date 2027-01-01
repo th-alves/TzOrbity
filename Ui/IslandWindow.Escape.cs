@@ -35,7 +35,7 @@ public partial class IslandWindow
             return foreground == IntPtr.Zero ? IsActive : foreground == _hwnd && (IsActive || IsKeyboardFocusWithin);
         }
     }
-    bool EscapeBusy => _held != null || _hotkeysPaused || _palette.Visibility == Visibility.Visible
+    bool EscapeBusy => _hotkeysPaused || _palette.Visibility == Visibility.Visible
         || _island.ContextMenu?.IsOpen == true || Mouse.Captured != null;
     bool EscapeTarget => _st == St.Expanded && CanPollPages && AwayFromHome;
 
@@ -71,9 +71,9 @@ public partial class IslandWindow
     /// <summary>Volta ao Início. false = já está nele, ou ele está desligado.</summary>
     internal bool GoHome()
     {
-        if (_st != St.Expanded || !AwayFromHome || _held != null) return false;
+        if (_st != St.Expanded || !AwayFromHome) return false;
         if (CurrentPage() is FocusPage { IsPickerOpen: true } focus) { focus.ClosePicker(); return true; }
-        if (_edit) { ExitEdit(); return true; }            // arrumando os ícones: primeiro conclui
+        if (CurrentPage() is MixerPage { ListOpen: true } mixer) { mixer.CloseList(); return true; }
         DropTextFocus(null);                               // o que estava sendo escrito é guardado como ao clicar fora
         // O Início pode ser menor que a seção: com o ponteiro parado onde estava, a ilha não recolhe no meio da volta.
         if (CursorOnIsland() && Native.GetCursorPos(out var at)) { _railClick = PointFromScreen(new Point(at.X, at.Y)); _collapseT.Stop(); }
@@ -89,7 +89,7 @@ public partial class IslandWindow
     /// </summary>
     void OnEscape(KeyEventArgs e)
     {
-        if (e.Handled || e.Key != Key.Escape || e.IsRepeat || _st != St.Expanded || _held != null) return;
+        if (e.Handled || e.Key != Key.Escape || e.IsRepeat || _st != St.Expanded) return;
         if (GoHome()) { e.Handled = true; return; }
         if (S.PinIsland || TypingInText(e.OriginalSource)) return;
         Collapse();

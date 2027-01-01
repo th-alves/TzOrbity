@@ -21,6 +21,13 @@ public static class SettingsSearch
             .OrderByDescending(x => x.Score).Take(max).Select(x => x.Entry).ToArray();
     }
 
+    /// <summary>Todas as palavras aparecem no texto, sem ligar para acento nem maiúsculas. Busca vazia aceita tudo.</summary>
+    public static bool Has(string query, string text)
+    {
+        string where = Fold(text);
+        return Fold(query).Split(' ', StringSplitOptions.RemoveEmptyEntries).All(w => where.Contains(w, StringComparison.Ordinal));
+    }
+
     static int Score(SettingEntry e, string[] words)
     {
         string title = Fold(e.Title), keys = Fold(e.Keywords), place = Fold(e.Section + " " + e.PageTitle), help = Fold(e.Help);
@@ -53,7 +60,7 @@ public static class SettingsSearch
     {
         if (string.IsNullOrEmpty(s)) return "";
         var sb = new StringBuilder(s.Length);
-        foreach (var c in s.Normalize(NormalizationForm.FormD))
+        foreach (var c in s.NormalizeAny(NormalizationForm.FormD))
             if (CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark)
                 sb.Append(char.IsLetterOrDigit(c) ? char.ToLowerInvariant(c) : ' ');
         return sb.ToString();

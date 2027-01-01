@@ -72,9 +72,11 @@ public sealed partial class IslandWindow
     void CaptionOrb(OrbMood mood)
     {
         var orb = Svc.Orb;
+        if (orb.Letter is { } letter) { _banner.Letter(letter, LiveBanner); return; }
+        if (_banner.Lettered && (ShowTopEyes || RenderOnly)) _banner.Listen();
         var (title, text) = mood switch
         {
-            OrbMood.Hearing when !orb.Teaching => ("Ouvindo…", "Com calma: só faço quando você terminar."),
+            OrbMood.Hearing when !orb.Teaching => ("Ouvindo…", orb.Draft.Length > 0 ? $"\"{orb.Draft}\"" : "Com calma: só faço quando você terminar."),
             OrbMood.Thinking => (orb.Reply.Title is "Pesquisando" ? "Pesquisando…" : "Pensando…", orb.Heard.Length > 0 ? $"\"{WhatsApp.Short(orb.Heard, 110)}\"" : ""),
             OrbMood.Waiting when orb.Reply.Title is "Ouvindo" => ("Ouvindo…", orb.Reply.Text),
             _ => orb.Reply
@@ -89,9 +91,24 @@ public sealed partial class IslandWindow
     {
         var mood = Svc.Orb.Mood;
         if (it.Action != "orb" || mood == OrbMood.None) return false;
-        if (ShowTopEyes || RenderOnly) _banner.Listen(); else _banner.Fill(it);
+        if (Svc.Orb.Letter == null) { if (ShowTopEyes || RenderOnly) _banner.Listen(); else _banner.Fill(it); }
         CaptionOrb(mood);
         return true;
+    }
+
+    /// <summary>
+    /// Uma mensagem espera o sim. Com a ilha aberta, ou comprida demais para o balão, ela é lida na página do Orb, que tem os mesmos botões.
+    /// </summary>
+    internal void ReadLetter(string text)
+    {
+        if (_closed || _st == St.Expanded && _pageId == "orb") return;
+        if (_st == St.Expanded || !ChatCard.Fits(text)) OpenPage("orb");
+    }
+
+    /// <summary>"Corrigir": o texto vai para a caixa da página do Orb, com o cursor no fim.</summary>
+    void AmendLetter()
+    {
+        if (Svc.Orb.Amend() is { } text) OpenOrb(text);
     }
 
     // Só com o Orb em cena: segue a ilha pelos pixels do sistema, em qualquer monitor.
@@ -126,6 +143,14 @@ public sealed partial class IslandWindow
         ShowBanner(new InboxItem { Source = "Orb", Title = title, Text = text, Action = "orb" });
         _glow.Drowsy = () => drowsy;
         Walk(mood, t);
+        if (Svc.Orb.Letter != null)
+        {
+            // A altura da mensagem chega depois da medida.
+            UpdateLayout();
+            Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            SetState(St.Banner, true);
+            Walk(mood, .05);
+        }
         if (then is { } next) { Svc.Orb.Fixture(next, 0, title, text); Walk(next, more); }
         _loop.Stop();
 

@@ -371,3 +371,77 @@ Na tela a 144 Hz (`--orb --cost`), as duas versões alternadas no mesmo momento,
 Compare sempre versões alternadas: com um jogo aberto, o mesmo código dava uns 138 quadros/s em vez de uns 96.
 
 O que aprendemos: com placa de vídeo, nenhuma parte da esfera pesa sozinha; boa parte do custo é entregar cada quadro. Sem placa, pesam a área da aura e cada `PushOpacity`. Desenhar a esfera em metade dos quadros não economizou.
+
+## Mini Orb — 29/12/2026
+
+Com o Mini Orb ligado a ilha recolhida deixou de repousar: ele pede ~30 quadros por segundo. Release, `--bench 12 --no-media`, dois
+pares lado a lado, 24 s de vida normal (com gestos espontâneos), em ciclos de processador (`QueryProcessCycleTime`):
+
+| | Antes | Depois |
+|---|---|---|
+| Uso normal, % de **um** núcleo | 13,8 e 20,8 | 9,2 e 9,3 |
+| Ninguém no PC há 3 min (10 com música) | igual ao uso normal ou ao sono | 0 quadros |
+
+- **O tempo de processador do Windows engana aqui**: ele é contado em fatias de ~15,6 ms, e um trabalho curto que acorda junto com o
+  timer quase some (o mesmo Mini Orb parado deu 0,8%). Para comparar versões, use ciclos.
+- **Palco pelo processador** (`MiniOrbStage`): janela em camadas volta da placa de vídeo para a memória a cada quadro.
+- **Reflexo na ilha** (`PaintOrbReflection`): só muda quando a diferença aparece; cada mudança redesenha a ilha.
+- **Relógio** (`MotionHost`): a conta de consumidores rápidos era feita na entrada, e quem mudava de ritmo depois deixava o relógio no
+  compasso errado. Agora é contada na hora. No relógio lento a folga do tique é maior: 30 quadros pedidos viravam 24.
+- **Tela, noite e presença** são lidas uma vez por segundo, não por quadro.
+- A memória reservada continua ~65 MB acima de sem Mini Orb (139 → ~205 MB). Vem do driver de vídeo (com `--software`, 61 → 74 MB);
+  limitar o GC ou tirar a janela extra não mudou. A memória física do app aberto variou de 47 a 97 MB.
+
+## Chamada, agente e seção do Orb — 31/12/2026
+
+`--costs`, montagem pública antes e depois, alternadas na tela a 144 Hz (i5-12450H, RTX 3050 e Intel UHD), em % de **um** núcleo, por
+ciclos de processador e só nos núcleos rápidos. Duas execuções de cada, 3 rodadas de 4 s por cena, sem ninguém no PC:
+
+| Cena | Antes | Depois | Quadros/s |
+|---|---|---|---|
+| Mini Orb sozinho | 5,0 | 5,0 | 44 → 41 |
+| Agente trabalhando | 6,6 | 3,9 | 29 |
+| Chamada, ninguém falando | 18,3 | 2,7 | 66 → 11 |
+| Chamada, alguém falando | 10,6 | 8,8 | 29 |
+| Tudo junto | 26,0 | 16,5 | 120 → 69 |
+| Seção do Orb aberta | 45,9 | 17,7 | 139 → 64 |
+
+Sem mudança: recolhida sem nada (0,1), só música (3,8) e abertura (0,7 a 1,1 s). Placa de vídeo, ilha / janelas do Windows, uma medida de
+8 s cada: agente 1,3 / 2,8 → 0,0 / 2,9; chamada 6,4 / 3,6 → 1,2 / 2,2; tudo 3,4 / 5,8 → 1,9 / 4,7.
+
+- **Largura pelo número mais largo** (`CallArt.Steady`): o tempo de chamada mudava a largura da pílula a cada segundo e a mola dela
+  mantinha o relógio rápido a chamada inteira. A pílula reserva alguns pontos a mais e não se mexe.
+- **Aurora sem `PushOpacity`**: cada feixe era uma camada para a placa compor. Agora a força está no próprio pincel (`Faint`).
+- **`FineClock`, 60 quadros regulares**: dança do Mini Orb encaixado (até 45 DIP/s anda menos de um pixel por quadro) e cores da esfera do
+  Orb. Gesto, susto, olhar, piscada e mouse perto seguem no vsync. O timer comum pulava entre 16 e 31 ms, e pedir "um quadro sim, um não"
+  ao vsync deu intervalos de até 36 ms e ainda derrubava a qualidade adaptativa: não use nenhum dos dois para corpo que anda.
+- **Olhe o p95, não só a média de quadros.** A primeira tentativa dava "60 por segundo" com buracos de 31 ms; com o `FineClock`, p50 de 16,7 e
+  p95 de 17 a 22 ms.
+- **Palco do Mini Orb encaixado** só do tamanho da bolsa (`MiniDockRoom`) e **cápsulas laterais pelo processador** (`DropWindow`).
+- **Memória reservada**: igual. Com a ilha parada são ~273 MB; com `--software`, ~140 MB: a diferença é do driver de vídeo. Memória de vídeo
+  compartilhada: ~220 MB (os 2,2 GB vistos antes não se repetiram).
+- **Confira se alguém usou o PC durante a medida**: abrir a ilha de teste estraga a rodada.
+- **Sessão de 62 min** alternando todas as cenas, montagem final: memória privada de 340 a 373 MB do minuto 10 ao fim, sem subir; ~1.000 handles, 54 a 61 objetos USER. Sem vazamento.
+
+### Cenas novas e pausa sem ninguém no PC — 31/12/2026
+
+Mesma máquina e mesmo medidor, montagem pública, 3 rodadas de 6 s, em % de um núcleo. `--costs` ganhou `foco`, `foco-aberto`, `letra` e `bloqueada`.
+
+| Cena | Gasto |
+|---|---|
+| Recolhida, sem nada | 0,1 |
+| Tela bloqueada | 0,9 |
+| Foco contando, ilha recolhida | 1,3 |
+| Só música | 3,8 |
+| Mini Orb sozinho | 4,1 |
+| Chamada com alguém falando | 9,1 |
+| Seção Foco aberta, contando | 10,8 |
+| Letra em tela cheia (~126 quadros/s) | 33,6 |
+
+| Sem mouse nem teclado por 3 min | Com movimento | Parado |
+|---|---|---|
+| Agente trabalhando | 3,6 | 0,1 |
+| Chamada com alguém falando | 6,6 | 0,3 |
+| Tudo junto | 14,6 | 4,0 |
+
+- **Fundo da letra a 30 quadros**: 31,3 → 31,3, dentro da variação (24 a 61). Desfeito: o custo está na própria letra.

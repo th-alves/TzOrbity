@@ -29,8 +29,10 @@ internal sealed class CallEar
     /// <summary>Um passo da lição (na thread da ilha).</summary>
     public Action<LessonStep>? Stepped;
 
-    /// <summary>A voz do usuário já foi ensinada.</summary>
-    public bool Knows => Profile != null;
+    /// <summary>A voz do usuário já foi ensinada, e dá para confiar nela.</summary>
+    public bool Knows => Profile is { Steady: true };
+    /// <summary>Há uma voz guardada, sirva ou não.</summary>
+    public bool Kept => Profile != null;
     public CallProfile? Profile
     {
         get
@@ -41,6 +43,7 @@ internal sealed class CallEar
             if (Settings.Ephemeral) return null;
             try { if (File.Exists(VoiceFile)) _profile = CallProfile.Load(Dpapi.Unprotect(File.ReadAllBytes(VoiceFile))); }
             catch (Exception e) { Log.Write("orb: voz ensinada ilegível: " + e.GetType().Name); }
+            if (_profile is { Steady: false }) Log.Write("orb: a voz ensinada não serve (gravações diferentes demais): vale só o reconhecimento do Windows");
             return _profile;
         }
         set { (_loaded, _profile) = (true, value); lock (_sync) { _spot.Profile = value; _spot.Clear(); } }
@@ -72,6 +75,8 @@ internal sealed class CallEar
     public void Clear() { lock (_sync) _spot.Clear(); }
 
     public void Teach() { lock (_sync) _lesson = new(); }
+    /// <summary>Na lição, o Windows entendeu a fala de agora como o chamado.</summary>
+    public void WasCall() { lock (_sync) _lesson?.Called(); }
     public CallProfile? EndLesson() { lock (_sync) { var p = _lesson?.Profile; _lesson = null; _spot.Clear(); return p; } }
 
     /// <summary>Liga ou desliga, conforme o que se precisa ouvir.</summary>

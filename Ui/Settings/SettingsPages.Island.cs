@@ -2,7 +2,7 @@ using System.Windows.Automation;
 
 namespace TzOrbity;
 
-/// <summary>Grupo ILHA: aparência, movimento, comportamento e ilha recolhida.</summary>
+/// <summary>Grupo ILHA: aparência, movimento, comportamento e ilha fechada.</summary>
 sealed partial class SettingsPage
 {
     // ---------------- Aparência ----------------
@@ -18,39 +18,45 @@ sealed partial class SettingsPage
         var style = Section("Estilo");
         Choices(style, "Formato", "", new[] { ("Clássico", IslandStyle.Classic), ("Flutuante", IslandStyle.Floating) },
             () => S.Style, v => S.Style = v, FormatCard, SettingsChange.Look | SettingsChange.Layout, "notch cápsula estilo");
-        var theme = Choices(style, "Tema", "", new[] { ("Liquid Glass", IslandLook.LiquidGlass), ("Dark Glass", IslandLook.DarkGlass), ("Solid Black", IslandLook.SolidBlack) },
-            () => S.Look, v => S.Look = v, ThemeCard, SettingsChange.Look, "vidro material preto");
+        var theme = Choices(style, "Tema", "", new[] { ("Vidro claro", IslandLook.LiquidGlass), ("Vidro escuro", IslandLook.DarkGlass), ("Preto", IslandLook.SolidBlack) },
+            () => S.Look, v => S.Look = v, ThemeCard, SettingsChange.Look, "vidro material preto liquid dark glass solid black");
         _syncs.Add(() => theme.SetHelp(S.Look switch
         {
-            IslandLook.LiquidGlass => "Vidro claro, com reflexo no topo e desfoque amplo.",
-            IslandLook.DarkGlass => "Vidro fumê, mais denso e mate, com desfoque curto.",
-            _ => "Preto opaco, sem captura da tela nem desfoque."
+            IslandLook.LiquidGlass => "Transparente e brilhante. O que está atrás aparece bem borrado.",
+            IslandLook.DarkGlass => "Escuro e fosco. O que está atrás quase não aparece.",
+            _ => "Preto sólido, sem transparência."
         }));
         AccentRow(style);
 
         var glass = Section("Vidro");
         bool Glass() => S.Look != IslandLook.SolidBlack;
-        const string Solid = "Não vale no tema Solid Black, que é preto opaco.";
+        const string Solid = "Só vale nos temas de vidro. Escolha um deles acima para usar.";
         var opacity = Slider(glass, "Opacidade do vidro", "Quanto o vidro cobre o que está atrás.", 1, 100,
             () => Math.Round(S.Opacity * 100), v => S.Opacity = v / 100, Math.Round(new AppSettings().Opacity * 100), "%",
             SettingsChange.Look, preview: true, keys: "vidro transparência", when: Glass);
-        var blur = Slider(glass, "Desfoque", "Quanto o fundo fica borrado. Zero deixa o vidro transparente.", 0, 60,
-            () => S.BlurAmount, v => S.BlurAmount = v, new AppSettings().BlurAmount, "px",
+        var blur = Slider(glass, "Desfoque", "Quanto o fundo aparece borrado. Em zero, ele fica nítido.", 0, 60,
+            () => S.BlurAmount, v => S.BlurAmount = v, new AppSettings().BlurAmount, "",
             SettingsChange.Look, preview: true, keys: "vidro borrão", when: Glass);
         _syncs.Add(() =>
         {
             opacity.SetHelp(Glass() ? "Quanto o vidro cobre o que está atrás." : Solid);
-            blur.SetHelp(Glass() ? "Quanto o fundo fica borrado. Zero deixa o vidro transparente." : Solid);
+            blur.SetHelp(Glass() ? "Quanto o fundo aparece borrado. Em zero, ele fica nítido." : Solid);
         });
-        Switch(glass, "Sombra externa", "Halo escuro em volta da ilha aberta. Só no formato Flutuante.", () => S.WindowShadow, v => S.WindowShadow = v,
+        Switch(glass, "Sombra", "Uma sombra em volta da ilha aberta. Só vale no formato Flutuante.", () => S.WindowShadow, v => S.WindowShadow = v,
             SettingsChange.Look, "halo", () => S.Style == IslandStyle.Floating);
 
-        var top = Section("Topo da ilha aberta");
-        var battery = Switch(top, "Nível da bateria", "", () => S.ShowBattery, v => S.ShowBattery = v,
+        var top = Section("Bateria");
+        var battery = Switch(top, "Mostrar a bateria no topo", "", () => S.ShowBattery, v => S.ShowBattery = v,
             SettingsChange.Service, "notebook carga cápsula porcentagem", () => Svc.Battery.HasBattery);
         _syncs.Add(() => battery.SetHelp(Svc.Battery.HasBattery
-            ? "Cápsula com a carga, ao lado da data. Fica verde carregando e vermelha com 20% ou menos."
-            : "Este PC não tem bateria, então o indicador já fica escondido."));
+            ? "A carga aparece ao lado da data, com a ilha aberta. Verde: carregando. Vermelha: 20% ou menos."
+            : "Este computador não tem bateria, então não há o que mostrar."));
+
+        var eyes = Section("Olhos");
+        Switch(eyes, "Olhos na ilha", "Um par de olhos no topo da ilha aberta. Eles ficam mais calmos de madrugada, durante o foco e em tela cheia.",
+            () => S.EyesEnabled, v => S.EyesEnabled = v, SettingsChange.Behavior, "expressões rosto");
+        Segmented(eyes, "Com que frequência fazem caretas", "", EyeModes.All, () => S.EyesFrequency, v => S.EyesFrequency = v,
+            SettingsChange.Behavior, "olhos expressões frequência", () => S.EyesEnabled);
 
         SizeSection();
         PositionSection();
@@ -62,7 +68,7 @@ sealed partial class SettingsPage
         var d = new AppSettings();
         var open = Slider(size, "Ilha aberta", "", AppSettings.MinScale * 100, AppSettings.MaxScale * 100,
             () => S.ExpandedScale * 100, pct => S.ScaleExpanded(pct / 100), 100, "%", SettingsChange.Layout, preview: true, keys: "largura altura dimensões escala");
-        var closed = Slider(size, "Ilha recolhida", "", 60, 240,
+        var closed = Slider(size, "Ilha fechada", "", 60, 240,
             () => Math.Clamp(S.CollapsedWidth / d.CollapsedWidth * 100, 60, 240),
             pct =>
             {
@@ -73,11 +79,11 @@ sealed partial class SettingsPage
         var openFields = SizeFields(size, "Ilha aberta: largura e altura", () => S.ExpandedWidth, () => S.ExpandedHeight,
             (w, h) => { S.ExpandedWidth = w; S.ExpandedHeight = h; }, preview: true,
             Placement.ManualMinWidth, Placement.ManualMaxWidth, Placement.ManualMinHeight, Placement.ManualMaxHeight);
-        var closedFields = SizeFields(size, "Ilha recolhida: largura e altura", () => S.CollapsedWidth, () => S.CollapsedHeight,
+        var closedFields = SizeFields(size, "Ilha fechada: largura e altura", () => S.CollapsedWidth, () => S.CollapsedHeight,
             (w, h) => { S.CollapsedWidth = w; S.CollapsedHeight = h; }, preview: false,
             Placement.ManualMinCollapsedWidth, Placement.ManualMaxCollapsedWidth, Placement.ManualMinCollapsedHeight, Placement.ManualMaxCollapsedHeight);
 
-        Switch(size, "Largura e altura separadas", "Desligado, um controle só cuida das duas e o conteúdo continua encaixado.",
+        Switch(size, "Largura e altura separadas", "Ligue para digitar a largura e a altura que quiser.",
             () => S.ManualSize, v => { S.ManualSize = v; if (!v) S.ScaleExpanded(S.ExpandedScale); }, SettingsChange.Layout, "livre manual pixels");
 
         var warn = Row(size, "", index: false);
@@ -90,17 +96,17 @@ sealed partial class SettingsPage
             bool manual = S.ManualSize;
             open.Visibility = closed.Visibility = manual ? Visibility.Collapsed : Visibility.Visible;
             openFields.Visibility = closedFields.Visibility = manual ? Visibility.Visible : Visibility.Collapsed;
-            open.SetHelp($"Hoje: {S.ExpandedWidth:0} × {S.ExpandedHeight:0} px. Início e Mídia têm tamanho próprio.");
-            closed.SetHelp($"Hoje: {S.CollapsedWidth:0} × {S.CollapsedHeight:0} px.");
+            open.SetHelp($"Agora: {S.ExpandedWidth:0} × {S.ExpandedHeight:0}. As páginas Início e Mídia têm tamanho próprio.");
+            closed.SetHelp($"Agora: {S.CollapsedWidth:0} × {S.CollapsedHeight:0}.");
             string text = FitWarning();
             warnText.Text = text;
             warn.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         });
 
-        Row(size, "Restaurar tamanho padrão", "Volta a ilha aberta e a recolhida às medidas originais.", SettingsUi.MakeButton("Restaurar…", () =>
+        Row(size, "Restaurar tamanho padrão", "A ilha volta às medidas originais, aberta e fechada.", SettingsUi.MakeButton("Restaurar…", () =>
         {
             var def = new AppSettings();
-            if (!Confirm($"Voltar o tamanho da ilha ao padrão ({def.ExpandedWidth:0}×{def.ExpandedHeight:0} aberta, {def.CollapsedWidth:0}×{def.CollapsedHeight:0} recolhida)?",
+            if (!Confirm($"Voltar o tamanho da ilha ao padrão ({def.ExpandedWidth:0}×{def.ExpandedHeight:0} aberta, {def.CollapsedWidth:0}×{def.CollapsedHeight:0} fechada)?",
                     MessageBoxImage.Question) || Dead) return;
             S.ExpandedWidth = def.ExpandedWidth; S.ExpandedHeight = def.ExpandedHeight;
             S.CollapsedWidth = def.CollapsedWidth; S.CollapsedHeight = def.CollapsedHeight;
@@ -130,7 +136,7 @@ sealed partial class SettingsPage
         panel.Children.Add(times);
         panel.Children.Add(SettingsUi.Pill(fh, 64));
         panel.Children.Add(unit);
-        var row = Row(section, title, $"De {wMin:0}×{hMin:0} a {wMax:0}×{hMax:0}.", panel, "dimensões pixels tamanho");
+        var row = Row(section, title, $"Largura de {wMin:0} a {wMax:0}, altura de {hMin:0} a {hMax:0}. Aperte Enter para aplicar.", panel, "dimensões pixels tamanho");
 
         string shownW = "", shownH = "";
         void Read()
@@ -190,7 +196,7 @@ sealed partial class SettingsPage
             parts.Add($"{label} cabe até {string.Join(" e ", fits)}");
         }
         Check("aberta", S.ExpandedWidth, S.ExpandedHeight, Placement.ManualMinWidth, Placement.ManualMinHeight);
-        Check("recolhida", S.CollapsedWidth, S.CollapsedHeight, Placement.ManualMinCollapsedWidth, Placement.ManualMinCollapsedHeight);
+        Check("fechada", S.CollapsedWidth, S.CollapsedHeight, Placement.ManualMinCollapsedWidth, Placement.ManualMinCollapsedHeight);
         if (parts.Count == 0) return "";
         string zoom = Math.Abs(dpi - 1) < 0.01 ? "" : $" a {Math.Round(dpi * 100)}%";
         return $"Não cabe na tela de {sc.Bounds.Width}×{sc.Bounds.Height}{zoom}: {string.Join("; ", parts)}.";
@@ -199,7 +205,7 @@ sealed partial class SettingsPage
     void PositionSection()
     {
         var position = Section("Posição");
-        Segmented(position, "Alinhamento", "Onde a ilha fica no topo da tela.",
+        Segmented(position, "Lugar no topo da tela", "\"Livre\" mantém a ilha onde você a soltar. Para arrastá-la, ligue \"Permitir arrastar\", logo abaixo.",
             new[] { ("Centro", IslandAnchor.TopCenter), ("Esquerda", IslandAnchor.TopLeft), ("Direita", IslandAnchor.TopRight), ("Livre", IslandAnchor.Custom) },
             () => S.Anchor, v => S.Anchor = v, SettingsChange.Layout, "posição arrastar canto");
 
@@ -236,7 +242,7 @@ sealed partial class SettingsPage
             }
         }
 
-        Switch(position, "Permitir arrastar", "Arraste a ilha para mudá-la de lugar.", () => S.AllowDrag, v => S.AllowDrag = v,
+        Switch(position, "Permitir arrastar", "Segure Ctrl e arraste a ilha fechada para mudá-la de lugar.", () => S.AllowDrag, v => S.AllowDrag = v,
             SettingsChange.Behavior, "mover reposicionar");
     }
 
@@ -358,36 +364,30 @@ sealed partial class SettingsPage
     {
         var anim = Section("Transições");
         var system = SettingsUi.MakeButton("Abrir ajuste do Windows", () => OpenShell("ms-settings:easeofaccess-visualeffects"));
-        var warn = Row(anim, "Animações desligadas no Windows", "Com os efeitos de animação desligados no sistema, a ilha também fica parada.",
+        var warn = Row(anim, "As animações estão desligadas no Windows", "Por isso a ilha também fica parada. Abra o ajuste e ligue \"Efeitos de animação\".",
             system, "reduzir movimento");
         _syncs.Add(() => warn.Visibility = SystemMotion.Reduced ? Visibility.Visible : Visibility.Collapsed);
 
-        Switch(anim, "Animações", "Movimento com molas ao abrir, recolher e trocar de página.", () => S.Animations, v => S.Animations = v,
+        Switch(anim, "Animações", "Desligue se preferir que tudo mude na hora.", () => S.Animations, v => S.Animations = v,
             SettingsChange.Motion, "mola física");
         var style = Segmented(anim, "Estilo ao abrir e fechar", "", AnimProfiles.All, () => S.IslandAnim, v => S.IslandAnim = v,
             SettingsChange.Motion, "mola fluida elástica cristal precisa bolha", () => S.Animations);
         _syncs.Add(() => style.SetHelp(AnimProfiles.Get(S.IslandAnim).Hint));
-        Segmented(anim, "Intensidade", "O quanto a mola se mexe.", AnimProfiles.AllIntensity, () => S.MotionIntensity,
+        Segmented(anim, "Intensidade", "Quanto a ilha balança ao se mexer.", AnimProfiles.AllIntensity, () => S.MotionIntensity,
             v => S.MotionIntensity = v, SettingsChange.Motion, "mola discreto expressivo", () => S.Animations);
-        Segmented(anim, "Velocidade ao recolher", "",
+        Segmented(anim, "Velocidade ao fechar", "",
             new[] { ("Instantânea", CollapseMode.Instant), ("Rápida", CollapseMode.Fast), ("Suave", CollapseMode.Smooth) },
             () => S.CollapseSpeed, v => S.CollapseSpeed = v, SettingsChange.Motion, "fechar", () => S.Animations);
-        var see = Row(anim, "Ver a animação", "A ilha abre e recolhe uma vez, com as escolhas acima.",
+        var see = Row(anim, "Ver a animação", "A ilha abre e fecha uma vez, do jeito que você escolheu acima.",
             SettingsUi.MakeButton("Ver agora", () => { _win.Flush(); Settings.RequestPreview(); }), "mola testar prévia");
         _syncs.Add(() => see.SetActive(S.Animations));
 
         var opening = Section("Abertura");
-        Switch(opening, "Cometa ao abrir", "Na abertura do app, um cometa dá uma volta e bate na ilha.", () => S.CometIntro, v => S.CometIntro = v,
+        Switch(opening, "Cometa ao abrir", "Quando o TzOrbity inicia, um cometa dá uma volta e bate na ilha.", () => S.CometIntro, v => S.CometIntro = v,
             SettingsChange.Service, "intro abertura");
-        var comet = Row(opening, "Ver o cometa", "Toca a abertura sem reiniciar o app.",
+        var comet = Row(opening, "Ver o cometa", "Mostra a animação agora, sem fechar o TzOrbity.",
             SettingsUi.MakeButton("Ver agora", () => { _win.Flush(); Settings.RequestCometPreview(); }), "abertura testar");
         _syncs.Add(() => comet.SetActive(S.Animate));
-
-        var eyes = Section("Olhos");
-        Switch(eyes, "Olhos na ilha", "Seguem o cursor com a ilha aberta e ficam mais calmos de madrugada, no foco e em tela cheia.",
-            () => S.EyesEnabled, v => S.EyesEnabled = v, SettingsChange.Behavior, "expressões rosto");
-        Segmented(eyes, "Frequência das expressões", "", EyeModes.All, () => S.EyesFrequency, v => S.EyesFrequency = v,
-            SettingsChange.Behavior, "olhos", () => S.EyesEnabled);
     }
 
     // ---------------- Comportamento ----------------
@@ -395,61 +395,61 @@ sealed partial class SettingsPage
     public void Behavior()
     {
         var open = Section("Abrir");
-        Segmented(open, "Abrir a ilha ao", "Com \"Clicar\" ela não abre sem querer e os gestos ficam livres.",
+        Segmented(open, "Abrir a ilha ao", "Escolha \"Clicar\" se ela costuma abrir sem querer.",
             new[] { ("Clicar", 0), ("Passar o mouse", 1), ("Os dois", 2) },
             () => S.ExpandOnHover && S.ExpandOnClick ? 2 : S.ExpandOnHover ? 1 : 0,
             v => { S.ExpandOnHover = v != 0; S.ExpandOnClick = v != 1; }, SettingsChange.Behavior, "clique mouse");
-        Slider(open, "Espera ao passar o mouse", "Tempo com o cursor parado antes de abrir.", 0, 600,
-            () => S.HoverDelayMs, v => S.HoverDelayMs = (int)v, new AppSettings().HoverDelayMs, "ms",
-            SettingsChange.Behavior, keys: "atraso", when: () => S.ExpandOnHover);
+        Slider(open, "Espera ao passar o mouse", "Por quanto tempo o mouse fica em cima antes de a ilha abrir.", 0, .6,
+            () => S.HoverDelayMs / 1000.0, v => S.HoverDelayMs = (int)Math.Round(v * 1000), new AppSettings().HoverDelayMs / 1000.0, "s",
+            SettingsChange.Behavior, keys: "atraso tempo", when: () => S.ExpandOnHover, decimals: 2);
 
-        var close = Section("Recolher");
-        Switch(close, "Ilha fixa", "Fica aberta até você desligar. O alfinete da ilha e o menu do botão direito nela mudam a mesma opção.",
+        var close = Section("Fechar");
+        Switch(close, "Ilha fixa", "A ilha fica sempre aberta. Você também pode ligar e desligar pelo alfinete no topo dela.",
             () => S.PinIsland, v => S.PinIsland = v, SettingsChange.Behavior, "alfinete fixar");
-        Slider(close, "Atraso ao tirar o mouse", "Conta a partir de quando o cursor sai da ilha.", 0, 2000,
-            () => S.CollapseDelayMs, v => S.CollapseDelayMs = (int)v, new AppSettings().CollapseDelayMs, "ms",
-            SettingsChange.Behavior, keys: "recolher fechar", when: () => !S.PinIsland);
-        Slider(close, "Recolher por inatividade", "Fecha mesmo com o cursor parado em cima.", 0, 30,
+        Slider(close, "Espera antes de fechar", "Quanto tempo a ilha espera depois que o mouse sai. Aumente se ela fecha rápido demais para você.", 0, 2,
+            () => S.CollapseDelayMs / 1000.0, v => S.CollapseDelayMs = (int)Math.Round(v * 1000), new AppSettings().CollapseDelayMs / 1000.0, "s",
+            SettingsChange.Behavior, keys: "recolher fechar tempo", when: () => !S.PinIsland, decimals: 2);
+        Slider(close, "Fechar se o mouse ficar parado", "A ilha fecha depois desse tempo, mesmo com o mouse em cima dela.", 0, 30,
             () => S.IdleCollapseSeconds, v => S.IdleCollapseSeconds = v, new AppSettings().IdleCollapseSeconds, "s",
             SettingsChange.Behavior, keys: "recolher fechar", when: () => !S.PinIsland, zero: "Nunca");
 
         var full = Section("Tela cheia");
-        Segmented(full, "Em aplicativos em tela inteira", "O que a ilha faz quando um app ocupa a tela toda.",
-            new[] { ("Ocultar", FullscreenMode.Hide), ("Sem expandir", FullscreenMode.NoExpand), ("Normal", FullscreenMode.Keep) },
+        Segmented(full, "Quando algo ocupa a tela toda", "Num vídeo ou jogo em tela cheia, a ilha pode sumir, ficar à vista sem abrir, ou funcionar normalmente.",
+            new[] { ("Sumir", FullscreenMode.Hide), ("Não abrir", FullscreenMode.NoExpand), ("Normal", FullscreenMode.Keep) },
             () => S.Fullscreen, v => S.Fullscreen = v, SettingsChange.Behavior, "jogo vídeo ocultar visível");
     }
 
-    // ---------------- Ilha recolhida ----------------
+    // ---------------- Ilha fechada ----------------
 
     public void Collapsed()
     {
         var always = Section("Sempre à vista");
-        Row(always, "Música e vídeo", "Capa e espectro ficam na ilha recolhida enquanto algo estiver tocando.",
+        Row(always, "Música e vídeo", "A capa e as ondas do som aparecem enquanto algo estiver tocando.",
             keys: "mídia espectro capa thumbnail", icon: SettingsUi.IconBadge("music"));
-        Row(always, "Timers", "Timer, Pomodoro e Cronômetro mostram o tempo e a borda laranja em volta da ilha. Com música tocando, o tempo passa para a direita.",
+        Row(always, "Timers", "O tempo do Timer, do Pomodoro ou do Cronômetro aparece com uma borda colorida em volta da ilha.",
             keys: "cronômetro pomodoro foco", icon: SettingsUi.IconBadge("timer"));
 
         var download = Switch(always, "Download em andamento", "", () => S.ShowDownloadProgress, v => S.ShowDownloadProgress = v,
             SettingsChange.Service, "baixando barra progresso porcentagem mini ilha", () => S.WatchDownloads);
         _syncs.Add(() => download.SetHelp(S.WatchDownloads
-            ? "Uma mini ilha ao lado mostra a porcentagem e quanto já baixou. Passe o mouse para ver nome e velocidade; clique para abrir a pasta."
-            : "Para usar, ligue o monitoramento de Downloads em Integrações."));
+            ? "Ao lado da ilha aparece quanto já baixou. Passe o mouse para ver o nome e a velocidade. Clique para abrir a pasta."
+            : "Para usar, ligue \"Acompanhar a pasta Downloads\", em Integrações."));
 
-        var room = Section("Quando houver espaço");
-        Slider(room, "Avisar compromisso da agenda",
-            "Título e contagem regressiva antes do horário. Com música ou timer na ilha, chega como aviso.", 0, 60,
+        var room = Section("Agenda");
+        Slider(room, "Avisar antes do compromisso",
+            "O nome e quanto falta aparecem na ilha esse tempo antes. Se houver música ou timer nela, chega como um aviso.", 0, 60,
             () => S.AgendaAlertMinutes, v => S.AgendaAlertMinutes = (int)v, new AppSettings().AgendaAlertMinutes, "min",
             SettingsChange.Service, keys: "calendário antecedência", zero: "Desligado");
 
         var gestures = Section("Gestos");
-        Switch(gestures, "Ativar gestos", "Funcionam com a ilha recolhida. Os de mídia só valem com algo tocando.",
+        Switch(gestures, "Ativar gestos", "Atalhos do mouse sobre a ilha fechada. Os de música só valem com algo tocando.",
             () => S.CollapsedGestures, v => S.CollapsedGestures = v, SettingsChange.Service, "mouse arrastar rolar");
-        Gesture(gestures, "volume", "Rolar o mouse sobre a ilha", "Volume do sistema", () => S.CollapsedGestures, "som volume");
-        Gesture(gestures, "play", "Clique do meio", "Tocar ou pausar", () => S.CollapsedGestures, "mídia play pausa");
+        Gesture(gestures, "volume", "Girar a roda do mouse", "Volume do computador", () => S.CollapsedGestures, "som volume");
+        Gesture(gestures, "play", "Clicar com a roda do mouse", "Tocar ou pausar", () => S.CollapsedGestures, "mídia play pausa");
         Gesture(gestures, "skip-forward", "Arrastar para a esquerda", "Próxima faixa", () => S.CollapsedGestures, "música pular");
         Gesture(gestures, "skip-back", "Arrastar para a direita", "Faixa anterior", () => S.CollapsedGestures, "música voltar");
         var move = Gesture(gestures, "move", "Ctrl + arrastar", "Mover a ilha", () => S.AllowDrag, "posição");
-        _syncs.Add(() => move.SetHelp("Depende de \"Permitir arrastar\", em Aparência."));
+        _syncs.Add(() => move.SetHelp("Para usar, ligue \"Permitir arrastar\", em Aparência."));
     }
 
     SettingsRow Gesture(SettingsSection section, string icon, string gesture, string action, Func<bool> when, string keys)

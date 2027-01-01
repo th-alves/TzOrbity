@@ -10,7 +10,7 @@ internal static class ClaudeSession
     internal readonly record struct Reading(AgentState State, string Message, string Project);
 
     /// <summary>O que a cauda diz, sem considerar o relógio. Guardado para reavaliar o tempo sem reler o arquivo.</summary>
-    internal readonly record struct Snapshot(bool Found, AgentState State, string Message, string Project, DateTime? At);
+    internal readonly record struct Snapshot(bool Found, AgentState State, string Message, string Project, DateTime? At, AgentDetail? Detail = null);
 
     const int FirstTail = 256 * 1024, MaxTail = 4 * 1024 * 1024;
     const int MaxDescription = 60;
@@ -49,7 +49,7 @@ internal static class ClaudeSession
     /// Acompanha uma sessão que pode passar de 100 MB. A primeira leitura pega só o fim (256 KB, dobrando até 4 MB
     /// enquanto não houver item relevante); as seguintes, só o que foi escrito depois da última linha completa.
     /// </summary>
-    internal sealed class Tail(string path)
+    internal sealed class Tail(string path) : ISessionTail
     {
         Turn _turn = new();
         long _next = -1;   // onde começa a primeira linha ainda não lida
@@ -109,6 +109,15 @@ internal static class ClaudeSession
         public AgentState State;
         public string Message = "", Project = "";
         public DateTime? At;
+        // O pedido em andamento: zera a cada pedido novo.
+        public string Branch = "";
+        public DateTime? Started;
+        public readonly List<string> Files = new();
+        public readonly List<AgentStep> Steps = new();
+        public readonly Dictionary<string, long> Usage = new();   // por mensagem: as linhas dela repetem o mesmo consumo
+
+        public void NewRequest() { Started = null; Files.Clear(); Steps.Clear(); Usage.Clear(); }
+        public AgentDetail Detail() => new(Project, Branch, Started, At, Usage.Values.Sum(), Files.ToArray(), Steps.ToArray());
 
         public void Set(AgentState state, string message) { Found = true; State = state; Message = message; }
     }
@@ -136,10 +145,10 @@ internal static class ClaudeSession
     // Ferramenta sem resposta manda no estado; pergunta ao usuário vale mais que as outras em paralelo.
     static Snapshot Snap(Turn turn)
     {
-        if (turn.Pending.Count == 0) return new Snapshot(turn.Found, turn.State, turn.Message, turn.Project, turn.At);
+        if (turn.Pending.Count == 0) return new Snapshot(turn.Found, turn.State, turn.Message, turn.Project, turn.At, turn.Detail());
         var ask = turn.Pending.FindLastIndex(p => p.Name is "AskUserQuestion" or "ExitPlanMode");
         var tool = turn.Pending[ask >= 0 ? ask : turn.Pending.Count - 1];
-        return new Snapshot(true, ask >= 0 ? AgentState.NeedsInput : AgentState.Working, tool.Message, turn.Project, turn.At);
+        return new Snapshot(true, ask >= 0 ? AgentState.NeedsInput : AgentState.Working, tool.Message, turn.Project, turn.At, turn.Detail());
     }
 
     static void Apply(Turn turn, JsonElement root)
@@ -151,20 +160,26 @@ internal static class ClaudeSession
         if (!root.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object) return;
         if (!message.TryGetProperty("content", out var content)) return;
 
-        if (type == "user") ApplyUser(turn, content);
+        DateTime? when = DateTime.TryParse(Text(root, "timestamp"), CultureInfo.InvariantCulture,
+            DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var stamp) ? stamp : null;
+        if (Text(root, "gitBranch") is { Length: > 0 } branch) turn.Branch = branch == "HEAD" ? "" : branch;
+        if (type == "user") ApplyUser(turn, content, when);
         else if (IsTrue(root, "isApiErrorMessage"))
         {
             turn.Pending.Clear();
             turn.Set(AgentState.Idle, "Parou por um erro");
         }
-        else if (!ApplyAssistant(turn, message, content)) return;
+        else
+        {
+            CountTokens(turn, message);
+            if (!ApplyAssistant(turn, message, content, when)) return;
+        }
 
         if (Text(root, "cwd") is { Length: > 0 } cwd) turn.Project = Path.GetFileName(cwd.TrimEnd('\\', '/'));
-        turn.At = DateTime.TryParse(Text(root, "timestamp"), CultureInfo.InvariantCulture,
-            DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var at) ? at : null;
+        turn.At = when;
     }
 
-    static void ApplyUser(Turn turn, JsonElement content)
+    static void ApplyUser(Turn turn, JsonElement content, DateTime? when)
     {
         string text = "";
         bool answered = false;
@@ -194,13 +209,22 @@ internal static class ClaudeSession
         else
         {
             turn.Pending.Clear();   // pedido novo: o que ficou sem resposta foi abandonado
+            turn.NewRequest();
             // Comando local (/model, /clear, !comando) não gera resposta do modelo.
             if (text.StartsWith("<local-command-std", StringComparison.Ordinal) || text.StartsWith("<bash-", StringComparison.Ordinal)) turn.Set(AgentState.Idle, Ready);
-            else turn.Set(AgentState.Working, Thinking);
+            else { turn.Started = when; turn.Set(AgentState.Working, Thinking); }      // comando local não começa pedido
         }
     }
 
-    static bool ApplyAssistant(Turn turn, JsonElement message, JsonElement content)
+    // Entrada, gravação de cache e saída. A leitura de cache fica de fora: repete a conversa inteira a cada resposta.
+    static void CountTokens(Turn turn, JsonElement message)
+    {
+        if (!message.TryGetProperty("usage", out var u) || u.ValueKind != JsonValueKind.Object || Text(message, "id") is not { } id) return;
+        long Of(string name) => u.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n) ? n : 0;
+        turn.Usage[id] = Of("input_tokens") + Of("cache_creation_input_tokens") + Of("output_tokens");
+    }
+
+    static bool ApplyAssistant(Turn turn, JsonElement message, JsonElement content, DateTime? when)
     {
         if (content.ValueKind != JsonValueKind.Array) return false;
         bool applied = false;
@@ -211,7 +235,13 @@ internal static class ClaudeSession
             if (kind == "tool_use")
             {
                 string name = Text(block, "name") ?? "";
-                turn.Pending.Add((Text(block, "id") ?? "", name, Describe(name, block)));
+                string what = Describe(name, block);
+                turn.Pending.Add((Text(block, "id") ?? "", name, what));
+                turn.Steps.Add(new AgentStep(when, what));
+                if (turn.Steps.Count > 6) turn.Steps.RemoveAt(0);
+                if (name is "Edit" or "Write" or "NotebookEdit" && block.TryGetProperty("input", out var input) && input.ValueKind == JsonValueKind.Object
+                    && Path.GetFileName(Text(input, "file_path") ?? Text(input, "notebook_path") ?? "") is { Length: > 0 } file && !turn.Files.Contains(file))
+                    turn.Files.Add(file);
                 turn.Set(AgentState.Working, Thinking);
             }
             else if (kind is "text" or "thinking")

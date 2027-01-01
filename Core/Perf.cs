@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace TzOrbity;
 
 /// <summary>
-/// Medição de custo em repouso (Etapa 24): CPU médio do processo, RAM privada, pico, alocação por segundo,
+/// Medição de custo em repouso (Etapa 24): CPU médio do processo, memória em uso e reservada, pico, alocação por segundo,
 /// handles GDI/USER e p95 de quadro. Antes, "não medido" era a resposta para toda decisão de desempenho —
 /// inclusive o teto de quadros que custou fluidez. Aqui os números ficam disponíveis para o Diagnóstico e
 /// para o modo <c>--bench N</c>, que mede sem depender de alguém olhando a tela.
@@ -19,7 +19,9 @@ public static class Perf
 
     /// <summary>CPU do processo (0–100, média do intervalo entre duas amostras).</summary>
     public static double CpuPercent { get; private set; }
-    /// <summary>Memória privada comprometida (MB).</summary>
+    /// <summary>Memória física só deste processo (MB): a coluna Memória do Gerenciador de Tarefas. 0 = este Windows não informa.</summary>
+    public static double InUseMb { get; private set; }
+    /// <summary>Memória privada reservada (MB): conta também o que está parado e o que o Windows já tirou da memória física.</summary>
     public static double RamMb { get; private set; }
     /// <summary>Pico de memória privada desde a abertura (MB): o custo transitório que a RAM de repouso esconde.</summary>
     public static double PeakRamMb { get; private set; }
@@ -77,18 +79,20 @@ public static class Perf
     static void Read()
     {
         RamMb = P.PrivateMemorySize64 / 1048576.0;
+        var memory = new MemoryCounters { Size = (uint)Marshal.SizeOf<MemoryCounters>() };
+        InUseMb = GetProcessMemoryInfo(P.Handle, ref memory, memory.Size) ? memory.PrivateWorkingSet / 1048576.0 : 0;
         PeakRamMb = P.PeakPagedMemorySize64 / 1048576.0;
         GdiHandles = (int)GetGuiResources(P.Handle, 0);
         UserHandles = (int)GetGuiResources(P.Handle, 1);
     }
 
-    public static string Line()
+    public static string Line(bool withMemory = true)
     {
         Sample();
         string cpu = _hasInterval ? $"{CpuPercent:0.0}%" : "n/d";
-        string ram = RamMb > 0 ? $"{RamMb:0} MB" : "n/d";
+        string memory = (InUseMb > 0 ? $"{InUseMb:0} MB em uso, " : "") + (RamMb > 0 ? $"{RamMb:0} MB reservados" : "n/d");
         string frame = MotionStats.Frames > 0 ? $"{P95:0.0} ms" : "n/d";
-        return $"CPU {cpu} · RAM {ram} · p95 {frame}";
+        return $"CPU {cpu} · " + (withMemory ? $"memória {memory} · " : "") + $"p95 {frame}";
     }
 
     /// <summary>
@@ -108,6 +112,16 @@ public static class Perf
 
     /// <summary>GR_GDIOBJECTS = 0, GR_USEROBJECTS = 1.</summary>
     [DllImport("user32.dll")] static extern uint GetGuiResources(IntPtr process, uint flags);
+
+    /// <summary>PROCESS_MEMORY_COUNTERS_EX2: só o Windows 10 22H2 em diante preenche os dois últimos campos.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    struct MemoryCounters
+    {
+        public uint Size, PageFaults;
+        public nuint PeakWorkingSet, WorkingSet, PeakPagedPool, PagedPool, PeakNonPagedPool, NonPagedPool, Pagefile, PeakPagefile, Private, PrivateWorkingSet;
+        public ulong SharedCommit;
+    }
+    [DllImport("psapi.dll")] static extern bool GetProcessMemoryInfo(IntPtr process, ref MemoryCounters counters, uint size);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool AttachConsoleNative(int processId);

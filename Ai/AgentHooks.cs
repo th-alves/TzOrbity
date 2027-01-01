@@ -14,7 +14,7 @@ public sealed class AgentHooks
 {
     /// <summary>Exec: executável e argumentos separados, sem shell. Cmd e PowerShell: uma linha só, para o shell que o agente usa.</summary>
     enum Form { Exec, Cmd, PowerShell }
-    sealed record Hook(string Event, string State, string? Message = null, string? Matcher = null, int Timeout = 15);
+    sealed record Hook(string Event, string State, string? Message = null, string? Matcher = null, int Timeout = 15, bool Waits = false);
 
     // O nome atual e os anteriores: um hook gravado por uma versão antiga ainda é da ilha. Antes dos agentes, que já o usam.
     static readonly string[] Names = Rebrand.OldNames.Prepend(Rebrand.Name).ToArray();
@@ -37,6 +37,20 @@ public sealed class AgentHooks
 
     public static readonly AgentHooks[] All = { Claude, Codex, Cursor };
 
+    /// <summary>
+    /// Aprovar pela ilha é uma ligação à parte, que a pessoa ativa: aqui o agente espera a resposta do hook. Usa o próprio
+    /// programa que está rodando, porque uma instalação antiga não saberia responder.
+    /// </summary>
+    public static readonly AgentHooks ClaudeApproval = new("claude", "Claude Code", Form.Exec, () => Claude.FilePath,
+        new Hook("PermissionRequest", "", Timeout: Approval.HookTimeout, Waits: true)) { Verb = "--approve" };
+    public static readonly AgentHooks CodexApproval = new("codex", "Codex", Form.Cmd, () => Codex.FilePath,
+        new Hook("PermissionRequest", "", Timeout: Approval.HookTimeout, Waits: true)) { Verb = "--approve" };
+
+    /// <summary>Tudo o que a ilha pode ter gravado nos agentes: é o que a desinstalação desfaz.</summary>
+    internal static readonly AgentHooks[] Every = { Claude, Codex, Cursor, ClaudeApproval, CodexApproval };
+
+    string Verb { get; init; } = "--agent";
+
     static string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
     public string Id { get; }
@@ -44,15 +58,16 @@ public sealed class AgentHooks
     readonly Form _form;
     readonly Func<string> _path;
     readonly Hook[] _wanted;
-    readonly System.Text.RegularExpressions.Regex _line;
 
     AgentHooks(string id, string name, Form form, Func<string> path, params Hook[] wanted)
     {
         (Id, Name, _form, _path, _wanted) = (id, name, form, path, wanted);
-        string names = string.Join('|', Names);
-        _line = new($"""^\s*(?:&\s*)?(?:"(?<exe>[^"|<>]*(?:{names})\.exe)"|'(?<exe>(?:[^'|<>]|'')*(?:{names})\.exe)'|(?<exe>[^\s"'&;|<>]*(?:{names})\.exe))\s+--agent\s+{id}(?:\s[^&;|<>\r\n]*)?$""",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
     }
+
+    System.Text.RegularExpressions.Regex? _lineCache;
+    System.Text.RegularExpressions.Regex _line => _lineCache ??= new(
+        $"""^\s*(?:&\s*)?(?:"(?<exe>[^"|<>]*(?:{string.Join('|', Names)})\.exe)"|'(?<exe>(?:[^'|<>]|'')*(?:{string.Join('|', Names)})\.exe)'|(?<exe>[^\s"'&;|<>]*(?:{string.Join('|', Names)})\.exe))\s+{Verb}\s+{Id}(?:\s[^&;|<>\r\n]*)?$""",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     public string FilePath => _path();
     /// <summary>A pasta de ajustes do agente existe neste PC.</summary>
@@ -76,9 +91,13 @@ public sealed class AgentHooks
     }
 
     /// <summary>Liga ou desliga. Devolve null se deu certo, ou o motivo para mostrar.</summary>
-    public string? Set(bool on) => Set(FilePath, on ? Executable() : null);
+    public string? Set(bool on) => Set(FilePath, on ? Verb == "--approve" ? Environment.ProcessPath : Executable() : null);
 
-    internal string? Set(string path, string? exe)
+    /// <summary>Tira só os hooks que chamam o programa desta pasta; os de outra cópia do app ficam.</summary>
+    internal string? Forget(string root) => Forget(FilePath, root);
+    internal string? Forget(string path, string root) => Set(path, null, exe => Uninstall.Under(root, exe));
+
+    internal string? Set(string path, string? exe, Func<string, bool>? only = null)
     {
         try
         {
@@ -87,7 +106,7 @@ public sealed class AgentHooks
             bool exists = File.Exists(path);
             if (!exists && exe == null) return null;
             string old = exists ? File.ReadAllText(path) : "";
-            string next = Merge(old, exe);
+            string next = Merge(old, exe, only);
             if (next == old) return null;
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -115,8 +134,10 @@ public sealed class AgentHooks
     static bool Strange(Exception e) => e is JsonException or InvalidDataException or ArgumentException or InvalidOperationException;
 
     /// <summary>O arquivo com os hooks da ilha apontando para <paramref name="exe"/> (null = sem eles).</summary>
-    internal string Merge(string json, string? exe)
+    /// <param name="only">Quais dos hooks da ilha saem, pelo programa que eles chamam (null = todos).</param>
+    internal string Merge(string json, string? exe, Func<string, bool>? only = null)
     {
+        bool Ours(JsonNode? h) => this.Ours(h) && (only == null || only(Program(h!)));
         var root = Root(json);
         var hooks = Hooks(root);
         bool removed = false;
@@ -161,10 +182,10 @@ public sealed class AgentHooks
                     groups.Add(new JsonObject { ["command"] = Line(exe, w), ["timeout"] = w.Timeout });
                     continue;
                 }
-                // Em segundo plano: o hook não atrasa nem altera o agente.
+                // Em segundo plano: o hook não atrasa nem altera o agente. Só o de aprovação faz o agente esperar.
                 var hook = new JsonObject { ["type"] = "command", ["command"] = _form == Form.Exec ? exe : Line(exe, w) };
                 if (_form == Form.Exec) hook["args"] = new JsonArray(Args(w).Select(a => (JsonNode)JsonValue.Create(a)).ToArray());
-                hook["async"] = true;
+                if (!w.Waits) hook["async"] = true;
                 hook["timeout"] = w.Timeout;
                 var group = new JsonObject();
                 if (w.Matcher != null) group["matcher"] = w.Matcher;
@@ -179,7 +200,8 @@ public sealed class AgentHooks
     /// <summary>O Cursor põe os comandos direto no evento, sem o grupo com filtro que os outros dois usam.</summary>
     bool Flat => _form == Form.PowerShell;
 
-    string[] Args(Hook w) => w.Message == null ? new[] { "--agent", Id, "--state", w.State }
+    string[] Args(Hook w) => w.Waits ? new[] { Verb, Id }
+        : w.Message == null ? new[] { "--agent", Id, "--state", w.State }
         : new[] { "--agent", Id, "--state", w.State, "--message", w.Message };
 
     string Line(string exe, Hook w)
@@ -237,12 +259,17 @@ public sealed class AgentHooks
             Flat ? Works(g) : g is JsonObject group && group["hooks"] is JsonArray list && list.Any(Works)));
     }
 
-    bool Alive(JsonNode hook, Func<string, bool> exists)
+    /// <summary>O programa que um hook da ilha chama.</summary>
+    string Program(JsonNode hook)
     {
         string command = Text(hook["command"]) ?? "";
-        if (hook["args"] is JsonArray) return exists(command);
+        return hook["args"] is JsonArray ? command : _line.Match(command).Groups["exe"].Value.Replace("''", "'");
+    }
+
+    bool Alive(JsonNode hook, Func<string, bool> exists)
+    {
         // No Claude Code, a forma de texto é um hook feito à mão, que pode usar variáveis no caminho.
-        return _form == Form.Exec || exists(_line.Match(command).Groups["exe"].Value.Replace("''", "'"));
+        return hook["args"] is not JsonArray && _form == Form.Exec || exists(Program(hook));
     }
 
     static JsonObject Root(string json) => string.IsNullOrWhiteSpace(json) ? new JsonObject()
@@ -260,6 +287,6 @@ public sealed class AgentHooks
         if (hook is not JsonObject h || Text(h["command"]) is not { } command) return false;
         if (h["args"] is not JsonArray args) return _line.IsMatch(command);
         return Path.GetFileName(command) is { } file && Names.Any(name => file.Equals(name + ".exe", StringComparison.OrdinalIgnoreCase))
-            && args.Count > 1 && Text(args[0]) == "--agent" && Text(args[1]) == Id;
+            && args.Count > 1 && Text(args[0]) == Verb && Text(args[1]) == Id;
     }
 }

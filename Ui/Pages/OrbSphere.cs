@@ -33,8 +33,10 @@ sealed class OrbSphere : FrameworkElement, IFrameSink
 
     static bool Moves => Settings.Current.Animate && !SystemMotion.Snap && IslandWindow.Instance?.RenderOnly != true;
     static bool Eyes => Settings.Current.EyesEnabled;
-    // Todo quadro, ou o olhar anda aos trancos. Fixado ao entrar no relógio: ele conta quem pede todos.
-    double IFrameSink.MinInterval => _pace;
+    // Todo quadro enquanto o olhar, um gesto ou a voz andam, ou ele anda aos trancos. Parado, só as cores passeiam, devagar: 60 quadros regulares bastam.
+    double IFrameSink.MinInterval => _pace > 0 ? _pace : Drifting ? MotionHost.Even : 0;
+    internal bool Drifting => _mood == OrbMood.None && _act == OrbAct.None && _lid < 0 && _pop <= 0 && _pose.Hold < .01
+        && Math.Abs(_open - 1) < .01 && Math.Abs(_openV) < .05 && Math.Abs(_lookX - _aimX * .8) < .01 && Math.Abs(_lookY - _aimY * .8) < .01;
     double _pace;
 
     /// <summary>O que ele está fazendo; <paramref name="ready"/> = parado, mas escutando o chamado.</summary>

@@ -10,7 +10,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>TzOrbity</AssemblyName>
     <RootNamespace>TzOrbity</RootNamespace>
-    <Version>4.16.0</Version>
+    <Version>4.17.0</Version>
     <Product>TzOrbity</Product>
     <AssemblyTitle>TzOrbity</AssemblyTitle>
     <Description>Ilha dinâmica para Windows</Description>
@@ -85,8 +85,53 @@
     <PackageReference Include="NAudio" Version="2.2.1" />
     <PackageReference Include="System.Management" Version="10.0.0" />
     <PackageReference Include="Velopack" Version="1.2.161" />
+    <!-- A transcrição do Orb usa o Edge que o Windows já traz. Só entram o núcleo e o carregador: sem os controles de tela. -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4443.33" ExcludeAssets="compile;runtime;build;buildTransitive" GeneratePathProperty="true" />
     <!-- A ferramenta `vpk` (empacotador) não é referência de pacote: instale com
          dotnet tool install vpk (tool-path tools) e use tools\vpk.exe pack; ver docs/VELOPACK.md -->
   </ItemGroup>
 
+  <ItemGroup>
+    <Reference Include="Microsoft.Web.WebView2.Core" HintPath="$(PkgMicrosoft_Web_WebView2)\lib_manual\netcoreapp3.0\Microsoft.Web.WebView2.Core.dll" />
+  </ItemGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' and Exists('$(MSBuildProjectDirectory)/tmp/orb-skins.local') and '$(_IsPublishing)' != 'true'">
+    <DefineConstants>$(DefineConstants);ORB_SKINS_LOCAL</DefineConstants>
+    <OrbSkins>true</OrbSkins>
+  </PropertyGroup>
+  <!-- O ouvido próprio do Orb (Modelos/voz-pt) ainda está em teste: só entra na montagem Debug deste PC. As bibliotecas vêm da pasta, e não do
+       NuGet, para a versão pública não mudar nem no packages.lock.json. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' and Exists('$(MSBuildProjectDirectory)/Modelos/voz-pt/encoder.int8.onnx') and '$(_IsPublishing)' != 'true'">
+    <DefineConstants>$(DefineConstants);VOZ_LOCAL</DefineConstants>
+    <VozLocal>true</VozLocal>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Remove="Modelos\**" />
+    <None Remove="Modelos\**" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(VozLocal)' == 'true'">
+    <Reference Include="Microsoft.ML.OnnxRuntime" HintPath="Modelos\voz-pt\Microsoft.ML.OnnxRuntime.dll" />
+    <Reference Include="System.Numerics.Tensors" HintPath="Modelos\voz-pt\System.Numerics.Tensors.dll" />
+    <Content Include="Modelos\voz-pt\tokens.txt;Modelos\voz-pt\LICENSE*" Link="voz\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Modelos\fala-orb\*.bin;Modelos\fala-orb\LICENSE*" Link="fala\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <!-- O .ort é lido direto do disco; o .onnx, que é a origem dele, só vai quando falta o outro. -->
+    <Content Include="Modelos\voz-pt\*.ort" Link="voz\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Modelos\voz-pt\*.onnx" Link="voz\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Condition="!Exists('Modelos\voz-pt\encoder.int8.ort')" />
+    <Content Include="Modelos\fala-orb\*.ort" Link="fala\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Modelos\fala-orb\*.onnx" Link="fala\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Condition="!Exists('Modelos\fala-orb\vocoder.int8.ort')" />
+    <Content Include="Modelos\voz-pt\onnxruntime.dll" Link="onnxruntime.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(VozLocal)' != 'true'">
+    <Compile Remove="Services/OnnxSpeech.cs;Services/OnnxVoice.cs" />
+  </ItemGroup>
+  <!-- As peças das skins, recortadas por tools/skins/recortar.cs, só entram junto com elas. -->
+  <ItemGroup Condition="'$(OrbSkins)' == 'true'">
+    <Resource Include="Assets/Skins/*" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(OrbSkins)' != 'true'">
+    <Compile Remove="Ui/OrbCostumes.cs;Ui/OrbSkinLab.cs" />
+  </ItemGroup>
+  <Target Name="PreventLocalOrbPublish" BeforeTargets="PrepareForPublish;Publish" Condition="'$(Configuration)' == 'Debug' and Exists('$(MSBuildProjectDirectory)/tmp/orb-skins.local')">
+    <Error Text="As skins locais são exclusivas de desenvolvimento. Use Release para distribuir." />
+  </Target>
 </Project>

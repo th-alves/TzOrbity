@@ -24,6 +24,7 @@ public sealed class EqBars : FrameworkElement, IFrameSink
         get => _running;
         set
         {
+            value &= Settings.Current.SoundBars;
             if (value == _running) return;
             _running = value;
             if (value) { Svc.Spectrum.Acquire(); MotionHost.Attach(this); }

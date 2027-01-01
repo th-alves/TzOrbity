@@ -68,6 +68,8 @@ internal static class AppLogo
     internal static ImageSource? Decode(byte[] bytes)
     {
         using var stream = new MemoryStream(bytes);
+        SafeImage.Size(stream, all: true);
+        stream.Position = 0;
         var best = BitmapDecoder.Create(stream, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnLoad).Frames.MaxBy(f => f.PixelWidth * f.Format.BitsPerPixel);
         if (best == null || best.PixelWidth < 1 || best.PixelHeight < 1) return null;
         double k = Math.Min(1, 64.0 / Math.Max(best.PixelWidth, best.PixelHeight));

@@ -25,10 +25,16 @@ public static class Changelog
 {
     public static readonly Release[] All =
     {
+#if !LOJA
         new("4.17.0", new(2027, 1, 2), "O Discord, o Mini Orb e a letra em tela cheia", new[]
+#else
+        new("4.17.0", new(2027, 1, 2), "O Mini Orb e a letra em tela cheia", new[]
+#endif
         {
             "Não Perturbe com página própria: horários, chamadas, foco e quem ainda pode avisar.",
+#if !LOJA
             "Se você quiser, só a ilha avisa: o balão e o som do Windows ficam desligados.",
+#endif
             "Agentes de IA de cara nova, com o andamento do Codex e do OpenCode.",
             "Responda aos pedidos de permissão do Claude Code e do OpenCode pela ilha.",
             "Para chamar o Orb, basta dizer \"Orb\". \"E aí, Orb\" continua valendo.",
@@ -38,8 +44,14 @@ public static class Changelog
             "Mixer novo, com uma linha por app. Clique no nome da saída para trocar de aparelho.",
             "Notas com busca, título e menu.",
             "Seções: arraste para ordenar e veja a prévia da ilha na hora.",
+#if !LOJA
             "Ilha fechada mais organizada: chamada à esquerda, agente ou download à direita.",
+#else
+            "Ilha fechada mais organizada, com o agente ou o download ao lado.",
+#endif
+#if !LOJA
             "Página Desempenho: um toque deixa a ilha mais leve.",
+#endif
             "Barras novas no Foco e capa até a borda na Mídia.",
             "Configurações com textos mais simples. Algumas opções mudaram de página.",
             "As Rotinas e o arraste dos cartões saíram do app."
@@ -56,12 +68,21 @@ public static class Changelog
             "Regras por programa: colar o caminho inteiro do jogo também funciona."
         })
         {
+#if !LOJA
             Lead = "Sua chamada na ilha, um companheiro junto dela e a letra ocupando a tela.",
+#else
+            Lead = "Um companheiro junto da ilha e a letra ocupando a tela.",
+#endif
             Highlights = new Highlight[]
             {
+#if !LOJA
                 new("discord", "violet", "Chamada do Discord", "Veja quem está falando e silencie o microfone pela ilha. Não é uma integração oficial.", "integracoes/Conectar o Discord", "Conectar"),
+#endif
                 new("orb", "accent", "Mini Orb", "Um Orb pequeno mora encaixado embaixo da ilha e reage ao que acontece.", "orb/Mini Orb", "Ver a opção"),
-                new("lyrics", "sky", "Letra em tela cheia", "A letra ocupa a tela no tempo da música, com as cores da capa no fundo.")
+                new("lyrics", "sky", "Letra em tela cheia", "A letra ocupa a tela no tempo da música, com as cores da capa no fundo."),
+#if LOJA
+                new("gauge", "violet", "Página Desempenho", "Veja o que mais pesa e deixe a ilha mais leve com um toque.", "desempenho", "Abrir")
+#endif
             }
         },
         new("4.16.0", new(2026, 12, 26), "Avisos com hora para sair", new[]

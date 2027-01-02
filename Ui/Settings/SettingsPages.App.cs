@@ -368,11 +368,15 @@ sealed partial class SettingsPage
             () => S.WeatherOn, v => S.ChooseOnline(s => s.WeatherEnabled = v), SettingsChange.Service, "internet rede envio privacidade");
         Switch(net, "Letras", "Vai para o site LRCLIB: título, artista, álbum e duração da música.",
             () => S.LyricsOn, v => S.ChooseOnline(s => s.LyricsEnabled = v), SettingsChange.Service, "internet rede envio privacidade");
+#if !LOJA
         Switch(net, "Mais letras", "Procura também no site LRCMux, que tem mais músicas. Vão: título, artista e duração.",
             () => S.LyricsMoreOn, v => S.ChooseOnline(s => { s.LyricsMoreEnabled = v; if (v) s.LyricsEnabled = true; }), SettingsChange.Service, "internet rede envio privacidade lrcmux");
+#endif
         Switch(net, "Capas de vídeo", "O título do que toca no navegador vai para o YouTube, ou o endereço do vídeo para o site dele.",
             () => S.VideoCoversOn, v => S.ChooseOnline(s => s.VideoCoversEnabled = v), SettingsChange.Service, "internet rede envio privacidade miniatura");
+#if !LOJA
         Online(net, "Discord", "Só se você conectar: o StreamKit, do Discord, recebe o código da sua autorização, e as fotos de quem está na chamada vêm do Discord. O som não passa pela ilha.");
+#endif
         Online(net, "Calendários e agentes de IA", "Só acessam os endereços que você cadastrou.");
         Online(net, "IA do Orb", "Só se você ligar uma: vão os pedidos que o Orb não entende sozinho, em texto ou em áudio, e o que for pesquisar.");
         Online(net, "Fala livre do Orb", "Só se você ligar: o áudio do que você fala para o Orb pode ir para a Microsoft, que devolve o texto. Os detalhes estão na página Orb.");

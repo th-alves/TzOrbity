@@ -16,7 +16,11 @@ public partial class IslandWindow
     internal void LiveSleep(bool on) => SetAsleep(on);
 
     bool MinisShown => !_closed && !RenderOnly && S.Animate && CanPollPages && _st == St.Collapsed
-        && (_live == Live.Call || _dcMini is { IsVisible: true } || _agMini is { IsVisible: true });
+        && (_agMini is { IsVisible: true }
+#if !LOJA
+            || _live == Live.Call || _dcMini is { IsVisible: true }
+#endif
+        );
 
     /// <summary>Chamado por quem desenha a chamada ou o agente: começa a olhar, se há o que parar.</summary>
     void WatchAway()
@@ -40,6 +44,8 @@ public partial class IslandWindow
         }
         if (!changed) return;
         _agMini?.Dot.Rest(away);
+#if !LOJA
         PaceCall();
+#endif
     }
 }

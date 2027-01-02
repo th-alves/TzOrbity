@@ -91,7 +91,11 @@ public sealed class Welcome : Grid
         _stage.Children.Clear();
         if (Step is "avisos" or "internet")
         {
+#if !LOJA
             Ask ask = Step == "avisos" ? new AlertsAsk(Next) : new OnlineAsk(Next);
+#else
+            Ask ask = new OnlineAsk(Next);
+#endif
             ask.Margin = new Thickness(0, 2, 0, 2);
             _stage.Children.Add(ask);
             Enter(ask.Children.OfType<FrameworkElement>());

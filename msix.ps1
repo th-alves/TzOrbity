@@ -8,10 +8,13 @@
   msix\TzOrbity_<versão>.0_x64.msix. Não assina, não instala e não envia nada: a Store assina o pacote enviado no
   Partner Center. Ver docs/MSIX.md.
 
-  Requisitos: .NET SDK e Windows SDK (makeappx.exe e makepri.exe).
+  A versão da Store é montada com Loja=true: sai sem a chamada do Discord, sem o LRCMux e sem "Só a ilha avisa".
+
+  Requisitos: .NET SDK e Windows SDK (makeappx.exe e makepri.exe). Sem o SDK instalado, use -SdkBin com a pasta bin\<versão>\x64
+  do pacote Microsoft.Windows.SDK.BuildTools, do nuget.org, extraído.
 #>
 [CmdletBinding()]
-param([switch]$NoPublish)
+param([switch]$NoPublish, [string]$SdkBin)
 
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
@@ -24,20 +27,26 @@ $version = $Matches[1] + ".0"        # a Store exige 0 na quarta parte
 $kits = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
 $sdk = Get-ChildItem $kits -Directory -Filter "10.*" -ErrorAction SilentlyContinue |
     Where-Object { Test-Path (Join-Path $_.FullName "x64\makeappx.exe") } | Sort-Object { [version]$_.Name } | Select-Object -Last 1
-if (-not $sdk) { Fail "Windows SDK não encontrado em $kits" }
-$sdk = Join-Path $sdk.FullName "x64"
+if (-not $sdk -and -not $SdkBin) { Fail "Windows SDK não encontrado em $kits" }
+$sdk = if ($SdkBin) { $SdkBin } else { Join-Path $sdk.FullName "x64" }
+if (-not (Test-Path (Join-Path $sdk "makeappx.exe"))) { Fail "makeappx.exe não encontrado em $sdk" }
 
 $out = Join-Path $PSScriptRoot "msix"
 $layout = Join-Path $out "layout"
 if (-not $NoPublish) {
     if (Test-Path $layout) { Remove-Item $layout -Recurse -Force }
     # Em arquivos soltos: dentro do pacote o executável único teria de se extrair numa pasta temporária.
-    dotnet publish TzOrbity.csproj -c Release -r win-x64 -o $layout -p:PublishSingleFile=false -p:DebugType=none --nologo -v q
+    dotnet publish TzOrbity.csproj -c Release -r win-x64 -o $layout -p:PublishSingleFile=false -p:DebugType=none -p:Loja=true --nologo -v q
     if ($LASTEXITCODE -ne 0) { Fail "dotnet publish falhou" }
 }
 if (-not (Test-Path (Join-Path $layout "TzOrbity.exe"))) { Fail "msix\layout sem TzOrbity.exe" }
-& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "tools\verificar-publicacao.ps1")
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "tools\verificar-publicacao.ps1") -Dll (Join-Path $layout "TzOrbity.dll")
 if ($LASTEXITCODE -ne 0) { Fail "a build tem coisas do ambiente de testes. Nada foi empacotado." }
+# O que a versão da Store não pode ter. Os textos do código ficam em UTF-16 e os nomes, em UTF-8.
+$bytes = [IO.File]::ReadAllBytes((Join-Path $layout "TzOrbity.dll"))
+$views = [Text.Encoding]::Unicode.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1), [Text.Encoding]::UTF8.GetString($bytes)
+$extra = @("207646673902501888", "lrcmux", "streamkit", "discord-ipc" | Where-Object { $mark = $_; @($views | Where-Object { $_.IndexOf($mark, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count })
+if ($extra.Count) { Fail "a montagem não é a da Store: $($extra -join ', ')" }
 
 Add-Type -AssemblyName System.Drawing
 $assets = Join-Path $layout "Assets"

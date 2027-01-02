@@ -60,9 +60,11 @@ sealed partial class SettingsPage
         Switch(media, "Letras das músicas",
             "A letra acompanha a música. Para buscar, o título, o artista, o álbum e a duração vão para o site LRCLIB.",
             () => S.LyricsOn, v => S.ChooseOnline(s => s.LyricsEnabled = v), SettingsChange.Service, "música lrclib internet");
+#if !LOJA
         Switch(media, "Mais letras",
             "Procura também no site LRCMux, que tem mais músicas e acompanha palavra por palavra. Vão o título, o artista e a duração.",
             () => S.LyricsMoreOn, v => S.ChooseOnline(s => { s.LyricsMoreEnabled = v; if (v) s.LyricsEnabled = true; }), SettingsChange.Service, "música lrcmux internet karaokê");
+#endif
         Switch(media, "Capas de vídeo",
             "Mostra a imagem do vídeo que toca no navegador. Para isso, o título vai para o YouTube, ou o endereço do vídeo para o site dele.",
             () => S.VideoCoversOn, v => S.ChooseOnline(s => s.VideoCoversEnabled = v), SettingsChange.Service, "miniatura youtube internet");
@@ -121,9 +123,11 @@ sealed partial class SettingsPage
         var windows = Section("Windows");
         var listen = Switch(windows, "Receber avisos do Windows", "", () => S.ListenWindowsNotifications, v => S.ListenWindowsNotifications = v,
             SettingsChange.Service, "central de notificações");
+#if !LOJA
         Switch(windows, "Só a ilha avisa", "O Windows para de mostrar e tocar os avisos, para você não receber tudo em dobro. Ao fechar o TzOrbity, volta ao normal.",
             () => S.OnlyIslandNotifies, v => S.AnswerAlerts(v), SettingsChange.Service, "duplicado balão windows duas vezes",
             () => S.ListenWindowsNotifications && S.BannerEnabled);
+#endif
         void Status() => listen.SetHelp("Situação: " + Svc.WinNotifs.Status + (S.ListenWindowsNotifications && Hub.HoldReason() is { Length: > 0 } why ? $". Agora não aparecem: {why}." : ""));
         void Later() => listen.Dispatcher.BeginInvoke(() => Status());
         _syncs.Add(Status);
@@ -155,6 +159,7 @@ sealed partial class SettingsPage
             + "Quem tem esse endereço vê sua agenda: não passe para ninguém."
             + (S.IcsUrls.Any(SealedList.Locked) ? "\nUm endereço guardado não abriu nesta conta do Windows: cole-o de novo." : ""), keys: "agenda ical icalendar ics google outlook").Below(ics);
 
+#if !LOJA
         var discord = Section("Discord");
         var join = SettingsUi.MakeButton("", () => { if (Svc.Discord.Linked) Svc.Discord.Disconnect(); else if (Svc.Discord.View.Phase is DiscordPhase.Asking or DiscordPhase.Connecting) Svc.Discord.Cancel(); else Svc.Discord.Connect(); });
         var joined = Row(discord, "Conectar o Discord", "", join, "discord chamada call voz microfone streamkit desconectar conta");
@@ -173,6 +178,7 @@ sealed partial class SettingsPage
         SyncDiscord();
         Switch(discord, "Mostrar a chamada com a ilha fechada", "Sozinha, ela ocupa a ilha. Com música ou timer, aparece numa mini ilha ao lado.",
             () => S.DiscordPill, v => S.DiscordPill = v, SettingsChange.Behavior, "discord chamada call pílula mini ilha recolhida");
+#endif
 
         var agents = Section("Agentes de IA");
         var pick = new Dropdown("Agente para conectar") { Width = 200, VerticalAlignment = VerticalAlignment.Center };

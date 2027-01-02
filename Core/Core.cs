@@ -155,12 +155,19 @@ public class AppSettings
     [JsonIgnore] public bool VideoCoversOn => OnlineAsked && VideoCoversEnabled;
     [JsonIgnore] public bool LyricsOn => OnlineAsked && LyricsEnabled;
     /// <summary>Quem aceitou as letras antes do LRCMux só disse sim ao LRCLIB: o serviço novo espera um sim próprio.</summary>
+#if !LOJA
     [JsonIgnore] public bool LyricsMoreOn => LyricsOn && LyricsMoreEnabled;
+#else
+    /// <summary>A versão da Store não tem o LRCMux; a escolha feita na do GitHub fica guardada.</summary>
+    [JsonIgnore] public bool LyricsMoreOn => false;
+#endif
     /// <summary>Permitir mantém desligado o que a pessoa já tinha desligado; negar desliga os três.</summary>
     public void AnswerOnline(bool allow)
     {
         if (!allow) WeatherEnabled = VideoCoversEnabled = LyricsEnabled = false;
+#if !LOJA
         LyricsMoreEnabled = allow && LyricsEnabled;                 // a pergunta cita os dois serviços
+#endif
         OnlineAsked = true;
     }
     /// <summary>Mexer num botão antes de responder vale como resposta só para ele: os outros ficam desligados.</summary>
@@ -388,11 +395,17 @@ public enum SettingsChange
 
 public static class Settings
 {
+    /// <summary>A permissão do Discord. A versão da Store não a usa, mas apaga a que a do GitHub deixou.</summary>
+    internal const string CallKey = "discord.bin";
     /// <summary>Falta a resposta sobre a internet. Nas ferramentas só aparece com --welcome (ShowOnline).</summary>
     public static bool OnlinePending => !Current.OnlineAsked && (!Ephemeral || ShowOnline);
     /// <summary>Falta escolher se só a ilha avisa. Sem os avisos do Windows na ilha, não há o que perguntar.</summary>
+#if LOJA
+    public static bool AlertsPending => false;
+#else
     public static bool AlertsPending => Current is { OnlyIslandAsked: false, OnlyIslandNotifies: false, ListenWindowsNotifications: true, BannerEnabled: true }
         && Current.IsOn("inbox") && (!Ephemeral || ShowOnline);
+#endif
     internal static bool ShowOnline;
 
     // A medição antiga podia gravar media=false. Após a migração vale a escolha do usuário.
@@ -792,7 +805,7 @@ public static class Settings
         catch (FileNotFoundException) { return; }
         catch (DirectoryNotFoundException) { return; }
         var stores = new[] { "notes.json", "tasks.json", "events.json", "tray.json", "water.json",
-            "focus-history.json", "clipboard.json", "clipboard.bin", ContactsStore.FileName, TzOrbity.OrbAi.FileName, CallEar.FileName, DiscordVault.FileName };
+            "focus-history.json", "clipboard.json", "clipboard.bin", ContactsStore.FileName, TzOrbity.OrbAi.FileName, CallEar.FileName, CallKey };
         var names = stores.Concat(new[] { "restore.pending.zip", "restore.journal", "restore.journal.tmp",
             "log.txt", "log.txt.1", "log.txt.2", "log.1.txt", "log.2.txt", "doctor.txt" }).ToArray();
         var errors = new List<Exception>();
@@ -1083,7 +1096,9 @@ public static class Modules
         new("mixer", "\uE767", "Mixer de volume"),
         new("system", "\uE772", "Sistema"),
         new("ai", "AI", "Agentes de IA"),
+#if !LOJA
         new("discord", "\uE717", "Discord"),
+#endif
         new("mirror", "\uE722", "Espelho"),
         new("orb", "\uE720", "Orb"),
     };

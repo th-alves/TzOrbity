@@ -273,8 +273,12 @@ public sealed class OrbGrammar
         ["mixer"] = new[] { "mixer", "o mixer" },
         ["system"] = new[] { "sistema", "o sistema" },
         ["ai"] = new[] { "agentes", "os agentes" },
+#if !LOJA
         // "Discord" sozinho é o programa: quem quer a seção diz que é a seção.
+#endif
+#if !LOJA
         ["discord"] = new[] { "seção do discord", "a seção do discord" },
+#endif
         ["mirror"] = new[] { "espelho", "o espelho", "a câmera" },
     };
 

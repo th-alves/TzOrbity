@@ -21,12 +21,17 @@ static partial class Program
         HostileVersions();
         KeysStayHome();
         NullsInFiles();
+#if !LOJA
         OriginalBeforeSilence();
+#endif
+#if !LOJA
         OriginalInBothFiles();
+#endif
 
         Check("regra por programa aceita o caminho colado e recusa o que nunca seria um nome", new[] { @" ""C:\Jogos\Meu Jogo.EXE"" ", "cs2", "cs2.exe", "*?<>|", "  " }.Select(GameProfile.NameIn).SequenceEqual(["Meu Jogo", "cs2", "cs2", "", ""]));
         Check("o tempo da sessão conta desde que o programa abriu", Diagnostics.Uptime > TimeSpan.Zero && Math.Abs((DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime - Diagnostics.Uptime).TotalSeconds) < 1);
 
+#if !LOJA
         var me = WindowsIdentity.GetCurrent();
         var guest = new SecurityIdentifier("S-1-5-21-1-2-3-1001");
         Check("canal do Discord de outra conta do Windows não recebe a chave", !DiscordWire.Mine(guest, me.User, me.Owner) && !DiscordWire.Mine(null, me.User, me.Owner)
@@ -34,6 +39,7 @@ static partial class Program
         Check("o da própria conta recebe, também com o Discord como administrador", DiscordWire.Mine(me.User, me.User, me.Owner)
             && DiscordWire.Mine(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), me.User, me.User));
 
+#endif
         Check("script e arquivo que age sozinho contam como programa", new[] { "a.pyz", "a.WSC", "a.jnlp", "a.rdp", "a.searchConnector-ms", "a.hta", "a.exe. ", "a.diagcab" }.All(Outside.Runs));
         Check("documento, foto, música e texto continuam abrindo", new[] { "a.pdf", "a.docx", "a.html", "a.png", "a.zip", "a.mp4", "a.txt", "a.json", "a.ics", "sem extensao", "." }.All(f => !Outside.Runs(f)),
             string.Join(" ", new[] { "a.pdf", "a.docx", "a.html", "a.png", "a.zip", "a.mp4", "a.txt", "a.json", "a.ics", "sem extensao", "." }.Where(Outside.Runs)));
@@ -181,7 +187,7 @@ static partial class Program
         string dir = Directory.CreateDirectory(TempDir()).FullName;
         try
         {
-            string[] secret = [DiscordVault.FileName, OrbAi.FileName, CallEar.FileName];
+            string[] secret = [Settings.CallKey, OrbAi.FileName, CallEar.FileName];
             foreach (string name in secret) File.WriteAllText(Path.Combine(dir, name), "segredo");
             File.WriteAllText(Path.Combine(dir, "notes.json"), "[]");
             foreach (bool portable in new[] { false, true })
@@ -219,6 +225,7 @@ static partial class Program
         finally { Directory.Delete(dir, true); }
     }
 
+#if !LOJA
     /// <summary>"Só a ilha avisa": o que o Windows tinha vai para o disco antes de mexer, senão uma queda deixava os aplicativos calados para sempre.</summary>
     static void OriginalBeforeSilence()
     {
@@ -258,6 +265,7 @@ static partial class Program
         finally { Settings.Current.WindowsBannersBefore = before; Settings.Flush(); }
     }
 
+#endif
     static void HostileVersions()
     {
         string file = Path.Combine(TempDir(), "settings.json");

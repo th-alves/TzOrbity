@@ -43,8 +43,12 @@ public static class Svc
     static readonly Lazy<ClipboardService> _clipboard = L<ClipboardService>();
     static readonly Lazy<MixerService> _mixer = L<MixerService>();
     static readonly Lazy<SysStats> _stats = L<SysStats>();
+#if !LOJA
     static readonly Lazy<DiscordService> _discord = L<DiscordService>();
+#endif
+#if !LOJA
     static readonly Lazy<VoiceLevels> _voices = L<VoiceLevels>();
+#endif
 
     public static MediaService Media => _media.Value;
     public static BatteryService Battery => _battery.Value;
@@ -78,11 +82,13 @@ public static class Svc
     public static ClipboardService Clipboard => _clipboard.Value;
     public static MixerService Mixer => _mixer.Value;
     public static SysStats Stats => _stats.Value;
+#if !LOJA
     public static DiscordService Discord => DiscordStandIn ?? _discord.Value;
     /// <summary>Nos testes: a ligação com o Discord de mentira.</summary>
     internal static DiscordService? DiscordStandIn;
     /// <summary>O volume das vozes da chamada, lido do medidor do Windows.</summary>
     public static VoiceLevels Voices => _voices.Value;
+#endif
 
     static readonly object Gate = new();
     static DispatcherTimer? _secondaryT;
@@ -163,7 +169,9 @@ public static class Svc
             list.Add(("calendar", () => Calendar.Start(), 120));
             list.Add(("weather", () => Weather.Start(), 300));
             if (Settings.Current.IsOn("ai")) list.Add(("agents", () => Agents.Start(), 450));
+#if !LOJA
             list.Add(("discord", () => Discord.Start(), 500));     // só conversa com o Discord se a pessoa já conectou
+#endif
             list.Add(("updates", () => Updates.Start(), 600));
             list.Add(("orb", () => Orb.Start(), 900));
         }
@@ -230,7 +238,9 @@ public static class Svc
                      () => StopIfCreated(_updates, () => Updates.Stop()), () => StopIfCreated(_mixer, () => Mixer.Stop()),
                      () => StopIfCreated(_audio, () => Audio.Stop()), () => StopIfCreated(_battery, () => Battery.Stop()),
                      () => StopIfCreated(_stats, () => Stats.Dispose()), () => StopIfCreated(_orb, () => Orb.Detach()),
+#if !LOJA
                      () => StopIfCreated(_discord, () => Discord.Stop()), () => StopIfCreated(_voices, () => Voices.Stop()),
+#endif
                      Eco.Stop })
             try { stop(); } catch (Exception e) { Log.Write(e); }
     }

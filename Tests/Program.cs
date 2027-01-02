@@ -78,11 +78,13 @@ static partial class Program
                 FileTrayDetectionTests(); WriteRetryTests(); ClipboardVaultReadFailure(); CalendarSourceTests(); SecurityBackupTests();
                 return Report();
             }
+#if !LOJA
             if (args is ["--discord"])
             {
                 DiscordTests();
                 return Report();
             }
+#endif
             if (args is ["--agents"])
             {
                 AgentHooksTests();
@@ -1411,7 +1413,9 @@ static partial class Program
             LyricsParsingTests,
             ClaudeHooksTests,
             AgentHooksTests,
+#if !LOJA
             DiscordTests,
+#endif
             AtomicFileTests,
             BackupRoundTrip,
             BackupRejectsTraversal,
@@ -1491,7 +1495,11 @@ static partial class Program
             ShortcutTests,
             MicDndTests,
             DndTests,
+#if LOJA
+            LojaTests,
+#else
             WindowsBannerTests,
+#endif
             RepeatedNoticeTests,
             AgentViewTests,
             ApprovalTests,
@@ -8334,6 +8342,7 @@ static partial class Program
                 (Settings.Current.OnlineAsked, Settings.Current.OnlyIslandAsked, Settings.Current.OnlyIslandNotifies) = (!online, !alerts, false);
                 Settings.Apply(SettingsChange.Service);
             }
+#if !LOJA
             Again(online: true, alerts: true);
             Click("Pular");
             Check("com as duas perguntas, pular para na primeira", page.Tour?.Step == "avisos" && Named("Nos dois").Count == 1 && Named("Só na ilha").Count == 1);
@@ -8355,6 +8364,7 @@ static partial class Program
             Settings.Current.OnlyIslandNotifies = true; Settings.Current.OnlyIslandAsked = false;
             Settings.Apply(SettingsChange.Service);
             Check("quem já tinha ligado não é perguntado", !Settings.AlertsPending && page.Tour == null);
+#endif
             Again(online: true, alerts: false);
             page.ShowTour();
             Click("Pular");
@@ -9668,6 +9678,7 @@ static partial class Program
         }
     }
 
+#if !LOJA
     static void WindowsBannerTests()
     {
         Console.WriteLine("só a ilha avisa: o balão do Windows sai e volta");
@@ -9707,6 +9718,7 @@ static partial class Program
             (WindowsBanners.Root, Settings.Current.WindowsBannersBefore, WindowsBanners.Testing) = (root, before, keep);
         }
     }
+#endif
 
     static void RepeatedNoticeTests()
     {

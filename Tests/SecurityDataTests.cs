@@ -162,12 +162,14 @@ static partial class Program
                 && Backup.ApplyPending(target) == 4 && File.ReadAllText(Path.Combine(target, "settings.json")) == Json(other)
                 && Stored(Path.Combine(target, "tray.json")) == Json(tray));
 
+#if !LOJA
             // Quem usa só o LRCLIB não aceitou mandar as músicas também ao LRCMux.
             var lrclib = new AppSettings { OnlineAsked = true, LyricsEnabled = true, LyricsMoreEnabled = false };
             Check("um serviço de letras a mais também é perguntado",
                 BackupReview.Lines(new AppSettings { OnlineAsked = true, LyricsEnabled = true, LyricsMoreEnabled = true }, lrclib).Any(l => l.Contains("LRCMux"))
                 && BackupReview.Lines(lrclib, lrclib).Count == 0);
 
+#endif
             string own = Path.Combine(root, "meu.zip");
             Backup.ExportTo(own, Pc(), portable: true);
             bool questioned = false;

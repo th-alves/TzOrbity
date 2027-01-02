@@ -16,6 +16,16 @@
     <SelfContained>true</SelfContained>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(Loja)' == 'true'">
+    <DefineConstants>$(DefineConstants);LOJA</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Loja)' == 'true'">
+    <Compile Remove="DiscordTests.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(Loja)' != 'true'">
+    <Compile Remove="LojaTests.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\TzOrbity.csproj" />
   </ItemGroup>

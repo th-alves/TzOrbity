@@ -51,7 +51,11 @@ public abstract class Ask : Grid
 public sealed class OnlineAsk(Action next) : Ask("A ilha pode buscar isto na internet?", new[]
     {
         ("partly", (Brush)K.Sky, "Clima", "O Open-Meteo recebe a cidade escolhida, não a sua localização."),
+#if !LOJA
         ("lyrics", K.Green, "Letras", "O LRCMux e o LRCLIB recebem título, artista, álbum e duração da música."),
+#else
+        ("lyrics", K.Green, "Letras", "O LRCLIB recebe título, artista, álbum e duração da música."),
+#endif
         ("video", K.Red, "Capas de vídeo", "O YouTube recebe o título. Outros sites, o endereço do vídeo.")
     }, "Dá para mudar cada um em Configurações, Privacidade e dados.", "Não permitir", "Permitir", allow =>
     {
@@ -60,6 +64,7 @@ public sealed class OnlineAsk(Action next) : Ask("A ilha pode buscar isto na int
         next();
     });
 
+#if !LOJA
 /// <summary>
 /// Quem avisa: só a ilha, ou a ilha e o Windows. Nada muda no Windows antes da resposta (<see cref="AppSettings.OnlyIslandAsked"/>).
 /// </summary>
@@ -74,3 +79,4 @@ public sealed class AlertsAsk(Action next) : Ask("Onde você quer ver os avisos?
         Settings.Apply(SettingsChange.Service);
         next();
     });
+#endif

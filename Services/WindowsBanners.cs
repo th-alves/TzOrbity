@@ -2,6 +2,7 @@ using Microsoft.Win32;
 
 namespace TzOrbity;
 
+#if !LOJA
 /// <summary>
 /// "Só a ilha avisa": enquanto a ilha está lendo e mostrando os avisos, o balão e o som do Windows ficam desligados,
 /// aplicativo por aplicativo. O aviso continua indo para a Central de Notificações, que é de onde a ilha lê: desligar
@@ -142,6 +143,7 @@ public static class WindowsBanners
         Settings.Save();
     }
 }
+#endif
 
 /// <summary>Como o Windows tratava um aplicativo antes da ilha mexer; nulo = o valor não existia.</summary>
 public sealed record BannerState(int? Banner, string? Sound);

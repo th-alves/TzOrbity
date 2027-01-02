@@ -373,7 +373,9 @@ public sealed partial class IslandWindow : Window, IFrameSink
         System.Collections.Specialized.NotifyCollectionChangedEventHandler onInbox = (_, _) => UpdateBadge();
         _onInbox = onInbox; Hub.Inbox.CollectionChanged += onInbox;
         HookAgents();
+#if !LOJA
         HookDiscord();
+#endif
         Svc.Media.Changed += RefreshMini; Svc.Focus.Tick += RefreshMini;   // as únicas entradas do UpdateLive
         Svc.Focus.Finished += OnFocusFinished; Svc.Tasks.Completed += OnTaskCompleted;   // reações dos olhos
         EventHandler onDisplay = (_, _) => Dispatcher.InvokeAsync(Place); _onDisplay = onDisplay;
@@ -532,7 +534,9 @@ public sealed partial class IslandWindow : Window, IFrameSink
         TextOptions.SetTextRenderingMode(this, TextRenderingMode.ClearType);
         TextOptions.SetTextHintingMode(this, TextHintingMode.Fixed);
         _miniLive.Children.Add(_liveL); _miniLive.Children.Add(_liveR);
+#if !LOJA
         _mini.Children.Add(_miniAurora);
+#endif
         _mini.Children.Add(_miniLive);
         // Fica no palco do mini (irmão da faixa), e não dentro dela: assim o horário é centralizado na pílula
         // e nunca herda a opacidade/visibilidade animada de outro elemento.
@@ -1768,7 +1772,9 @@ public sealed partial class IslandWindow : Window, IFrameSink
             _statsBox.Visibility = Visibility.Collapsed;
         }
         SyncMiniSpectrum();
+#if !LOJA
         PaceCall();
+#endif
         ScheduleTick();
     }
 
@@ -2266,7 +2272,9 @@ public sealed partial class IslandWindow : Window, IFrameSink
             "home" => new HomePage(), "media" => new MediaPage(), "focus" => new FocusPage(), "ambience" => new AmbiencePage(), "inbox" => new InboxPage(), "productivity" => new ProductivityPage(), "mixer" => new MixerPage(),
             "clipboard" => new ShelfPage(),
             "system" => new SystemPage(), "ai" => new AiPage(), "mirror" => new MirrorPage(), "orb" => new OrbPage(),
+#if !LOJA
             "discord" => new DiscordPage(),
+#endif
             _ => null
         };
     }
@@ -2680,7 +2688,9 @@ public sealed partial class IslandWindow : Window, IFrameSink
         }
         // Expandida não há espectro; recolhida, o RefreshMini no fim deste método é quem decide (com som saindo).
         if (s == St.Expanded) _miniEq.Running = false;
+#if !LOJA
         if (s != St.Collapsed) RestCall();
+#endif
 
         var P = AnimProfiles.Get(S.IslandAnim);
         if (anim && Fluid && s != St.Banner && prev != St.Banner)
@@ -2779,7 +2789,9 @@ public sealed partial class IslandWindow : Window, IFrameSink
         {
             _tickT.Stop();
             _miniEq.Running = false;
+#if !LOJA
             RestCall();
+#endif
             return;
         }
         // Ao voltar, atualize a pílula uma vez ou rearme só o relógio dos olhos e das métricas.
@@ -3956,7 +3968,9 @@ public sealed partial class IslandWindow : Window, IFrameSink
         _liveR.Margin = m == Live.None ? new Thickness(0, 0, 18, 0) : new Thickness(0, 0, 10, 0);
         _miniEq.Margin = new Thickness(both ? 8 : 0, 0, 0, 0);
         if (m == Live.Media) { _liveL.Children.Add(_mIcon); _liveR.Children.Add(_miniEq); }
+#if !LOJA
         else if (m == Live.Call) { _liveL.Children.Add(_call.Who); _liveR.Children.Add(_call.Mic); }
+#endif
         else if (m == Live.Timer) AddTimer(_liveR);
         else if (m == Live.Agenda) { _liveL.Children.Add(_aIcon); _liveL.Children.Add(_aTitle); _liveR.Children.Add(_aTime); }
         // Com os dois, a mídia fica inteira à esquerda (capa e espectro) e o tempo à direita.
@@ -4054,7 +4068,10 @@ public sealed partial class IslandWindow : Window, IFrameSink
         bool fast = _statsOn || (_st == St.Collapsed &&
             (_live is Live.Timer or Live.Both or Live.Agenda
              || (_live == Live.Media && Svc.Media.WantsCoverRetry)
-             || (CallOn && Svc.Discord.View.Since != null)));
+#if !LOJA
+             || (CallOn && Svc.Discord.View.Since != null)
+#endif
+            ));
         int cadence = fast ? (Eco.Active || Game.PauseServices ? 4000 : 1000) : 0;
         long now = Environment.TickCount64;
         long delay = cadence;
@@ -4361,7 +4378,9 @@ public sealed partial class IslandWindow : Window, IFrameSink
             Svc.Focus.Finished -= OnFocusFinished; Svc.Tasks.Completed -= OnTaskCompleted;
             Svc.Downloads.Changed -= _onRefresh; Svc.Calendar.Changed -= _onRefresh;
             UnhookAgents();
+#if !LOJA
             UnhookDiscord();
+#endif
         }
         catch (Exception ex) { Log.Write(ex); }
         _tickT.Stop();

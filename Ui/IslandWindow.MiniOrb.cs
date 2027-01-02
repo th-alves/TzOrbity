@@ -210,12 +210,14 @@ public sealed partial class IslandWindow
             agentRoom = new Rect(new Point((a.X - origin.X) / dpi - 3, (a.Y - origin.Y) / dpi - 3), new Point((b.X - origin.X) / dpi + 3, (b.Y - origin.Y) / dpi + 3));
         }
         var callRoom = Rect.Empty;
+#if !LOJA
         if (_dcMini is { IsVisible: true } cm && cm.Dot.IsLoaded && !cm.Dot.Leaving)
         {
             var body = cm.Dot.Body;
             Point a = cm.Dot.PointToScreen(body.TopLeft), b = cm.Dot.PointToScreen(body.BottomRight);
             callRoom = new Rect(new Point((a.X - origin.X) / dpi - 3, (a.Y - origin.Y) / dpi - 3), new Point((b.X - origin.X) / dpi + 3, (b.Y - origin.Y) / dpi + 3));
         }
+#endif
         var scene = new MiniScene(pill, area) { Download = download, Agent = agentRoom, Call = callRoom };
         if (!live) return scene;
 

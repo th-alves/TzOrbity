@@ -223,7 +223,9 @@ public sealed class WindowsNotificationService
                 ids.Add(n.Id);
                 if (!_initialized || _seen.Contains(n.Id)) { _seen.Add(n.Id); continue; }
                 var (appId, app, texts) = n.Open();
+#if !LOJA
                 WindowsBanners.Seen(appId);
+#endif
                 string title = texts.Count > 0 ? texts[0] : app;
                 string body = texts.Count > 1 ? string.Join(" ", texts.Skip(1)) : "";
                 string reply = Settings.Current.ReplyWhatsApp ? WhatsApp.Chat(appId, title) : "";

@@ -103,7 +103,12 @@ public sealed partial class IslandWindow
         if (_capturing) { _captureAgain = true; return; }
         _capturing = true;
         bool excluded = false;
-        IntPtr shadowHwnd = _shadowWin is { IsVisible: true } ? _shadowHwnd : IntPtr.Zero, auraHwnd = _auraWin is { IsVisible: true } aura ? aura.Handle : IntPtr.Zero, miniHwnd = _dlMini is { IsVisible: true } mini ? mini.Handle : IntPtr.Zero, orbHwnd = _miniStage is { IsVisible: true } orb ? orb.Handle : IntPtr.Zero, agentHwnd = _agMini is { IsVisible: true } am ? am.Handle : IntPtr.Zero, callHwnd = _dcMini is { IsVisible: true } cm ? cm.Handle : IntPtr.Zero;
+        IntPtr shadowHwnd = _shadowWin is { IsVisible: true } ? _shadowHwnd : IntPtr.Zero, auraHwnd = _auraWin is { IsVisible: true } aura ? aura.Handle : IntPtr.Zero, miniHwnd = _dlMini is { IsVisible: true } mini ? mini.Handle : IntPtr.Zero, orbHwnd = _miniStage is { IsVisible: true } orb ? orb.Handle : IntPtr.Zero, agentHwnd = _agMini is { IsVisible: true } am ? am.Handle : IntPtr.Zero;
+#if LOJA
+        const nint callHwnd = 0;
+#else
+        IntPtr callHwnd = _dcMini is { IsVisible: true } cm ? cm.Handle : IntPtr.Zero;
+#endif
         // O lugar e o tamanho da foto, com a ilha onde ela está agora.
         ((IslandLook, double, double dpi, double, double) Key, int X, int Y, int W, int H)? Spot()
         {
@@ -267,7 +272,10 @@ public sealed partial class IslandWindow
     {
         _hwnd, _shadowWin is { IsVisible: true } ? _shadowHwnd : IntPtr.Zero, _auraWin is { IsVisible: true } aura ? aura.Handle : IntPtr.Zero,
         _dlMini is { IsVisible: true } mini ? mini.Handle : IntPtr.Zero, _miniStage is { IsVisible: true } orb ? orb.Handle : IntPtr.Zero,
-        _agMini is { IsVisible: true } agent ? agent.Handle : IntPtr.Zero, _dcMini is { IsVisible: true } call ? call.Handle : IntPtr.Zero
+        _agMini is { IsVisible: true } agent ? agent.Handle : IntPtr.Zero,
+#if !LOJA
+        _dcMini is { IsVisible: true } call ? call.Handle : IntPtr.Zero
+#endif
     }.Where(h => h != IntPtr.Zero).ToArray();
 
     internal bool GlassRuns => _glassLive.IsEnabled;

@@ -105,6 +105,17 @@
     <DefineConstants>$(DefineConstants);VOZ_LOCAL</DefineConstants>
     <VozLocal>true</VozLocal>
   </PropertyGroup>
+  <!-- A versão da Microsoft Store (msix.ps1 passa Loja=true) sai sem a chamada do Discord, sem o LRCMux e sem "Só a ilha avisa". -->
+  <PropertyGroup Condition="'$(Loja)' == 'true'">
+    <DefineConstants>$(DefineConstants);LOJA</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Loja)' == 'true'">
+    <Compile Remove="Services/Discord*.cs;Services/VoiceLevels.cs;Core/DiscordCall.cs;Ui/CallArt.cs;Ui/DiscordMini.cs;Ui/LeaveCallDialog.cs" />
+    <Compile Remove="Ui/Pages/DiscordPage.cs;Ui/IslandWindow.Discord.cs;App.DiscordLive.cs;App.DiscordShots.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(Loja)' != 'true'">
+    <Compile Remove="Ui/IslandWindow.Loja.cs" />
+  </ItemGroup>
   <ItemGroup>
     <Content Remove="Modelos\**" />
     <None Remove="Modelos\**" />

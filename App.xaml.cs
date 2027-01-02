@@ -247,7 +247,9 @@ public partial class App : Application
         var startup = _bench > 0 ? Stopwatch.StartNew() : null;
         Svc.Start();
         Dnd.Start();
+#if !LOJA
         WindowsBanners.Start();
+#endif
         double servicesMs = startup?.Elapsed.TotalMilliseconds ?? 0;
         var win = new IslandWindow();
         if (startup != null) MeasureStartup(win, startup.Elapsed.TotalMilliseconds - servicesMs, servicesMs);
@@ -820,6 +822,7 @@ public partial class App : Application
             return;
         }
 
+#if !LOJA
         // --discord: a chamada do Discord em todos os estados, fora da tela e com gente de mentira. Não fala com o Discord.
         if (args.Contains("--discord"))
         {
@@ -832,6 +835,7 @@ public partial class App : Application
             }, DispatcherPriority.ApplicationIdle);
             return;
         }
+#endif
 
         // --mixer-page: o Mixer em todos os estados, fora da tela e com som de mentira. Com --live, na tela; --colors só lê os ícones.
         if (args.Contains("--mixer-page"))
@@ -3501,7 +3505,9 @@ public partial class App : Application
                 bool saved = true, stopped = false;
                 try
                 {
+#if !LOJA
                     WindowsBanners.Stop();  // o balão do Windows volta quando a ilha fecha
+#endif
                     Dnd.Stop();             // antes dos serviços: devolve o som do PC se o silêncio o tinha cortado
                     Svc.StopOnDispatcher();
                     var stopping = Task.WhenAll(Ipc.StopServerAsync(), Task.Run(Svc.StopAsync));

@@ -21,7 +21,10 @@ internal sealed class LyricsFinder : IDisposable
     const double Good = 3;                          // tão perto que não vale procurar outra
     static readonly TimeSpan Total = TimeSpan.FromSeconds(16);
     readonly HttpClient _http;
-    readonly Source _mux = new("LRCMux", TimeSpan.FromMinutes(3)), _lib = new("LRCLIB", TimeSpan.FromSeconds(30));
+#if !LOJA
+    readonly Source _mux = new("LRCMux", TimeSpan.FromMinutes(3));
+#endif
+    readonly Source _lib = new("LRCLIB", TimeSpan.FromSeconds(30));
 
     internal LyricsFinder(HttpMessageHandler? handler = null)
     {
@@ -55,7 +58,14 @@ internal sealed class LyricsFinder : IDisposable
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(Total);
-        _mux.Failed = _lib.Failed = false;
+        _lib.Failed = false;
+#if LOJA
+        more = false;
+        const bool muxFailed = false;
+#else
+        _mux.Failed = false;
+        bool muxFailed = false;
+#endif
         Hit? best = null;
         bool Enough() => best is { Kind: "synced" } b && Gap(b.Duration, dur) <= Good || best?.Kind == "instrumental";
         void Take(Hit? hit) { if (hit != null && (best == null || Rank(hit, dur) < Rank(best, dur))) best = hit; }
@@ -63,22 +73,27 @@ internal sealed class LyricsFinder : IDisposable
         bool late = false;
         try
         {
+#if !LOJA
             if (more) foreach (var song in songs.Take(3)) { if (Enough() || best?.Kind == "plain") break; Take(await AskMux(song, dur, limit.Token)); }
+#endif
             if (!Enough()) Take(await AskLibExact(songs[0], album, dur, limit.Token));
             foreach (var song in songs) { if (Enough()) break; Take(await AskLib(song, dur, $"track_name={Esc(song.Title)}&artist_name={Esc(song.Artist)}", limit.Token)); }
             // A busca geral aceita o artista e o título em qualquer campo do cadastro.
             if (!Enough() && songs[0].Artist.Length > 0) Take(await AskLib(songs[0], dur, "q=" + Esc(songs[0].Artist + " " + songs[0].Title), limit.Token));
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { late = true; }     // o tempo total acabou: vale o que já veio
-        bool heard = more && !_mux.Failed && !late;
-        bool sure = !late && !_lib.Failed && !(more && _mux.Failed);
+#if !LOJA
+        muxFailed = _mux.Failed;
+#endif
+        bool heard = more && !muxFailed && !late;
+        bool sure = !late && !_lib.Failed && !(more && muxFailed);
         if (best != null)
         {
             // Outra gravação da mesma música: a letra serve para ler, mas o tempo dela não acompanha o som.
             if (best.Kind == "synced" && Gap(best.Duration, dur) > Tolerance) best = new Hit("plain", LyricsService.StripTimes(best.Text), best.Duration);
             return new(best.Kind, best.Text, best.Duration, sure || best.Kind is "synced" or "instrumental", heard);
         }
-        return late || _lib.Failed && (!more || _mux.Failed) ? null : new("none", "", 0, sure, heard);
+        return late || _lib.Failed && (!more || muxFailed) ? null : new("none", "", 0, sure, heard);
     }
 
     static double Gap(double found, double dur) => dur > 0 && found > 0 ? Math.Abs(found - dur) : 0;
@@ -143,6 +158,7 @@ internal sealed class LyricsFinder : IDisposable
             : x.Instrumental && Gap(x.Duration ?? 0, dur) <= Tolerance ? new Hit("instrumental", "", x.Duration ?? 0) : null)
         .OfType<Hit>().OrderBy(h => Rank(h, dur)).FirstOrDefault();
 
+#if !LOJA
     // ---------------- LRCMux ----------------
     sealed class Mux { public MuxTrack? Track { get; set; } public MuxMeta? Meta { get; set; } public List<MuxLine>? Lines { get; set; } }
     sealed class MuxTrack { public string? Title { get; set; } public string? Artist { get; set; } public double? Duration { get; set; } }
@@ -196,4 +212,5 @@ internal sealed class LyricsFinder : IDisposable
         }
         return b.ToString();
     }
+#endif
 }

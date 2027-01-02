@@ -27,7 +27,9 @@ public partial class App
         s.Modules["discord"] = s.Modules["ai"] = s.Modules["orb"] = s.Modules["media"] = s.Modules["focus"] = true;
         s.DiscordPill = s.EyesEnabled = s.SoundBars = true; s.OrbAlways = false; s.LightMode = false; s.CometIntro = false; s.PinIsland = true;
         s.Style = args.Contains("--classic") ? IslandStyle.Classic : IslandStyle.Floating;
+#if !LOJA
         Svc.Voices.Fake = _ => .4 + .3 * Math.Sin(MotionHost.Now * 7);
+#endif
         var song = Stopwatch.StartNew();
         Svc.Media.FakeTime = () => (song.Elapsed.TotalSeconds % 40, 212);
         var agent = new AgentStatus { Id = "claude", Name = "Claude Code", Letter = "C", ColorHex = "#D97757", State = AgentState.Idle };
@@ -46,7 +48,9 @@ public partial class App
             if (s.MiniOrbEnabled != orb) { s.MiniOrbEnabled = orb; Settings.Apply(); }
             Svc.Media.Fixture(media ? "Faixa de exemplo" : "", media ? DemoCover() : null);
             agent.State = work ? AgentState.Working : AgentState.Idle; agent.Message = work ? "Editando" : ""; agent.Updated = DateTime.Now;
+#if !LOJA
             Svc.Discord.Fixture(call == null ? CallView.Idle with { Phase = DiscordPhase.Ready } : PretendCall(4, call));
+#endif
             if (timer) Svc.Focus.TimerBegin(30); else Svc.Focus.Timer.Clear();
             if (page != null) win.OpenPage(page); else win.ShotOpen(false);
             win.RefreshMini();

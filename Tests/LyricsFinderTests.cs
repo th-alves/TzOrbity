@@ -49,6 +49,7 @@ static partial class Program
         Check("nome curto precisa ser igual", !new SongName("Amor", "Lua").Fits("Amar", "Lua") && !new SongName("Rio", "Ana").Fits("Rio", "Anabela Reis"));
         Check("dupla escrita de outro jeito", new SongName("Rio", "Zeca e Tonho").Fits("Rio", "Zeca & Tonho"));
 
+#if !LOJA
         (HttpStatusCode, string) No = (HttpStatusCode.NotFound, "{}"), Empty = (HttpStatusCode.OK, "[]");
         string Mux(double dur, string title = "Mar Alto") => "{\"track\":{\"title\":\"" + title + "\",\"artist\":\"Banda Lua\",\"duration\":" + dur + "},\"meta\":{\"level\":\"word\"},\"lines\":[" +
             "{\"start\":1000,\"end\":2500,\"text\":\"Onda\\nvai\",\"words\":[{\"text\":\"On\",\"start\":1000,\"end\":1200},{\"text\":\"da\\n\",\"start\":1200,\"end\":1500},{\"text\":\"vai\",\"start\":1500,\"end\":2500}]},{\"text\":\"\",\"words\":null},{\"start\":4000,\"text\":\"Volta\"}]}";
@@ -94,6 +95,7 @@ static partial class Program
         Check("letra guardada sem ele aparece e é melhorada por trás; com ele, basta", LyricsService.Better("synced", false, true) && !LyricsService.Better("synced", true, true) && !LyricsService.Better("synced", false, false) && !LyricsService.Better("none", false, true));
         Diagnostics.Clear();
 
+#endif
         var odd = LyricsService.ParseLrc("[00:05.00]<00:05.00>Onda <00:04.00>vai\n[00:08.00]<00:08.00>Onda <00:09.00>volta<00:09.50>\n[00:20.00][00:30.00]<00:20.00>Refrão");
         Check("tempo de palavra que volta atrás é ignorado, e as marcas somem do texto", odd.Count == 4 && odd[0] is { Text: "Onda vai", Words: null } && odd[1].Words is [{ End: 9 }, { End: 9.5 }] && odd[2] is { Text: "Refrão", Words: null });
         var take = LyricBeat.Build(odd)[1];
@@ -119,6 +121,8 @@ static partial class Program
         Check("quem só aceitou o LRCLIB não passa a usar o LRCMux", was.LyricsOn && !was.LyricsMoreOn);
         var yes = new AppSettings(); yes.AnswerOnline(true);
         var no = new AppSettings(); no.AnswerOnline(false);
+#if !LOJA
         Check("a pergunta nova vale para os dois serviços", yes.LyricsMoreOn && !no.LyricsMoreOn && !no.LyricsMoreEnabled);
+#endif
     }
 }

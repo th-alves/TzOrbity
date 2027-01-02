@@ -40,7 +40,9 @@ internal static class BackupReview
         if (b.WeatherOn && !now.WeatherOn) online.Add("clima");
         if (b.VideoCoversOn && !now.VideoCoversOn) online.Add("capas");
         if (b.LyricsOn && !now.LyricsOn) online.Add("letras");
+#if !LOJA
         else if (b.LyricsMoreOn && !now.LyricsMoreOn) online.Add("letras também no LRCMux");
+#endif
         if (online.Count > 0) lines.Add("Buscar na internet: " + string.Join(", ", online));
 
         if (!b.HideFromCapture && now.HideFromCapture) lines.Add("Aparecer em gravações: ligado");

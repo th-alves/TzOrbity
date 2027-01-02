@@ -59,7 +59,7 @@ internal sealed class DiscordAuthException(string message) : Exception(message);
 /// </summary>
 internal sealed class DiscordVault(string? file = null)
 {
-    public const string FileName = "discord.bin";
+    public const string FileName = TzOrbity.Settings.CallKey;
     readonly string _file = file ?? Path.Combine(TzOrbity.Settings.DataDir, FileName);
     readonly object _gate = new();
     sealed record Kept(string Token, bool MutedHere);

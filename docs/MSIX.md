@@ -10,12 +10,18 @@ em qual está por `Core/Packaged.cs`. Só o pacote tem a identidade que o Window
 | Iniciar com o Windows | chave Run do registro | `windows.startupTask` do manifesto |
 | Assinatura | nenhuma (o SmartScreen avisa) | da própria Store, sem custo |
 | Notificações de outros apps | não | sim, depois que o usuário permitir |
+| Chamada do Discord, "Mais letras" (LRCMux) e "Só a ilha avisa" | sim | não: saem na montagem |
+
+A montagem da Store usa `-p:Loja=true` (o `msix.ps1` já passa). Ela define `LOJA` e deixa fora os arquivos dos três itens. Os
+ajustes deles continuam em `settings.json`, para quem volta à versão do GitHub. O `msix.ps1` para com erro se achar no programa
+o identificador do StreamKit ou o endereço do LRCMux.
 
 ## Montar
 
     powershell -NoProfile -ExecutionPolicy Bypass -File msix.ps1
 
-Gera `msix\TzOrbity_<versão>.0_x64.msix` com a versão do `TzOrbity.csproj`. Precisa do Windows SDK. Não assina, não instala e
+Gera `msix\TzOrbity_<versão>.0_x64.msix` com a versão do `TzOrbity.csproj`. Precisa do Windows SDK, ou de `-SdkBin` com a
+pasta `bin\<versão>\x64` do pacote Microsoft.Windows.SDK.BuildTools (nuget.org) extraído. Não assina, não instala e
 não envia nada. A identidade reservada no Partner Center está em `Package/AppxManifest.xml`; `DisplayName` tem de ser
 igual ao nome reservado lá, "TzOrbity" (Store ID `9NR4X96F4CJ5`, família `ByTygaZ.TzOrbity_ttz47de132bcg`).
 

@@ -36,7 +36,11 @@ public sealed class SettingsWindow : Window
         new("midia", Content_, "Mídia", "Capas, cores e letras das músicas e dos vídeos.", "\uE8D6", p => p.MediaAndSound()),
         new("notificacoes", Content_, "Notificações", "Quais avisos aparecem na ilha, por quanto tempo e com que som.", "\uE715", p => p.Notifications()),
         new("naoperturbe", Content_, "Não Perturbe", "Quando a ilha fica quieta, por quanto tempo e quem ainda passa.", "\uE708", p => p.DoNotDisturb()),
+#if !LOJA
         new("integracoes", Content_, "Integrações", "Clima, calendários, Discord, agentes de IA e pastas.", "\uE71B", p => p.Integrations()),
+#else
+        new("integracoes", Content_, "Integrações", "Clima, calendários, agentes de IA e pastas.", "\uE71B", p => p.Integrations()),
+#endif
         new("orb", Content_, "Orb", "O assistente da ilha: o que ele faz, como falar com ele e o jeito dele.", "\uE720", p => p.Orb()),
         new("geral", App_, "Geral", "Inicialização, atualizações e versão.", "\uE80F", p => p.General()),
         new("novidades", App_, "Novidades", "O que mudou em cada versão.", "\uE789", p => p.News()),

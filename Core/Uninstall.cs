@@ -16,7 +16,9 @@ static class Uninstall
         Step("avisos do Windows", () =>
         {
             Settings.Load();
+#if !LOJA
             WindowsBanners.Restore();
+#endif
             if (Settings.Current.DndMutedPc)
             {
                 using var devices = new NAudio.CoreAudioApi.MMDeviceEnumerator();

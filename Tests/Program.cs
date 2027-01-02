@@ -9266,6 +9266,8 @@ static partial class Program
         const int width = 455, height = 140;           // 364 × 112 DIPs
         var blocks = FocusPage.BuildBlocks(out var bars, _ => { });
         blocks.Width = 364; blocks.Height = 112;
+        // O WPF acerta as células pela escala do Windows em uso: sem isto, num PC a 100% a imagem a 125% cortaria o pé das barras.
+        VisualTreeHelper.SetRootDpi(blocks, new DpiScale(dip, dip));
         blocks.Measure(new Size(364, 112));
         blocks.Arrange(new Rect(0, 0, 364, 112));
         blocks.UpdateLayout();
